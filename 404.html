@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>页面不存在 — 流影 Flux</title>
+    <script>
+      // GitHub Pages 无 rewrite：hash 路由通常无需此页，保留作为兜底跳转。
+      // 若访问到未知路径，跳回项目根。
+      location.replace(location.pathname.replace(/\/[^/]*$/, '/') + '#/');
+    </script>
+  </head>
+  <body></body>
+</html>

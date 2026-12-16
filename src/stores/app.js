@@ -1,0 +1,156 @@
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+import { db } from '@/services/db'
+import { importFiles } from '@/services/importer'
+import { buildFeed, ShuffleBag } from '@/services/recommender'
+import { rebuildIndex, search, updateIndex } from '@/services/search'
+
+export const useAppStore = defineStore('app', () => {
+  const images = ref([])
+  const tags = ref([])
+  const feed = ref([])
+  const feedMode = ref('random')
+  const bag = ref(null)
+  const loading = ref(false)
+  const initialized = ref(false)
+  const pendingFeed = ref(null) // { ids, startIndex }，由检索页设置，FeedView 优先消费
+
+  async function initialize() {
+    if (initialized.value) return
+    await Promise.all([loadImages(), loadTags(), rebuildIndex()])
+    initialized.value = true
+  }
+
+  async function loadImages() {
+    images.value = (await db.allImages())
+      .filter((i) => !i.isDeleted)
+      .sort((a, b) => b.importedAt - a.importedAt)
+  }
+
+  async function loadTags() {
+    tags.value = await db.allTags()
+  }
+
+  async function importPicked(files) {
+    loading.value = true
+    try {
+      const result = await importFiles(files)
+      await loadImages()
+      await rebuildIndex()
+      await resetFeed()
+      return result
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function confirmCaption(id, text) {
+    const img = await db.getImage(id)
+    if (!img) return
+    img.caption = text.trim()
+    img.captionStatus = img.captionStatus === 'candidate' ? 'confirmed' : 'manual'
+    await db.putImage(img)
+    await updateIndex(img)
+    await loadImages()
+  }
+
+  async function toggleFavorite(id) {
+    const img = await db.getImage(id)
+    if (!img) return
+    img.isFavorite = img.isFavorite ? 0 : 1
+    await db.putImage(img)
+    await loadImages()
+  }
+
+  async function softDelete(id) {
+    const img = await db.getImage(id)
+    if (!img) return
+    img.isDeleted = 1
+    await db.putImage(img)
+    await updateIndex(img)
+    await loadImages()
+  }
+
+  async function createTag(name, color = '#ff3b5c', category = '') {
+    const id = await db.addTag({ name: name.trim(), color, category })
+    await loadTags()
+    return { id, name: name.trim(), color, category }
+  }
+
+  async function updateTag(tag) {
+    await db.putTag(tag)
+    await loadTags()
+  }
+
+  async function deleteTag(id) {
+    await db.deleteTag(id)
+    await loadTags()
+  }
+
+  async function setImageTags(imageId, tagIds) {
+    await db.setImageTags(imageId, tagIds)
+  }
+
+  async function tagsForImage(imageId) {
+    return db.tagsOfImage(imageId)
+  }
+
+  async function searchImages(filters) {
+    return search(filters)
+  }
+
+  async function recordEvent(ev) {
+    await db.addEvent({ ...ev, createdAt: Date.now() })
+    if (ev.type === 'like') await toggleFavorite(ev.imageId)
+    const img = await db.getImage(ev.imageId)
+    if (img) {
+      img.viewCount++
+      img.lastViewedAt = Date.now()
+      await db.putImage(img)
+    }
+  }
+
+  async function resetFeed(mode = feedMode.value) {
+    feedMode.value = mode
+    const ids = await buildFeed(mode)
+    // 个性模式需保留打分排序（保序队列）；随机模式仍由 ShuffleBag 洗牌
+    bag.value = new ShuffleBag(ids.length ? ids : images.value.map((i) => i.id), {
+      ordered: mode === 'personal',
+    })
+    feed.value = []
+  }
+
+  function nextImage() {
+    const id = bag.value?.next()
+    if (id !== undefined) feed.value.push(id)
+    return id
+  }
+
+  /** 从指定结果集开始刷图；FeedView 挂载时优先消费 */
+  function startFeedFrom(ids, startIndex = 0) {
+    pendingFeed.value = { ids: [...ids], startIndex }
+  }
+
+  /** FeedView 消费 pending：返回首张 ID，无则 null */
+  function consumePendingFeed() {
+    const p = pendingFeed.value
+    if (!p) return null
+    pendingFeed.value = null
+    bag.value = new ShuffleBag(p.ids)
+    feed.value = []
+    let first = null
+    for (let i = 0; i <= p.startIndex; i++) {
+      first = bag.value.next()
+      if (first !== undefined) feed.value.push(first)
+    }
+    return first ?? null
+  }
+
+  return {
+    images, tags, feed, feedMode, loading, initialized, pendingFeed,
+    initialize, loadImages, loadTags, importPicked, confirmCaption,
+    toggleFavorite, softDelete, createTag, updateTag, deleteTag,
+    setImageTags, tagsForImage, searchImages, recordEvent, resetFeed, nextImage,
+    startFeedFrom, consumePendingFeed,
+  }
+})

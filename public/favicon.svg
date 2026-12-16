@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="流影 Flux">
+  <!-- 简化字标：16px 下仅保留「深色底 + 红色流影箭头」两个辨识元素 -->
+  <rect width="64" height="64" rx="14" fill="#0b0b0d"/>
+  <path d="M26 14 C 20 22, 20 30, 30 36 C 38 41, 38 44, 32 48"
+        fill="none" stroke="#ff3b5c" stroke-width="10" stroke-linecap="round"/>
+  <path d="M19 42 L45 42 L32 57 Z" fill="#ff3b5c"/>
+</svg>
