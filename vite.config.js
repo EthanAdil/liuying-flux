@@ -42,5 +42,6 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
-  server: { port: 5173 },
+  // host 设为 0.0.0.0 才能从手机/局域网通过本机 IP 访问（默认只绑 ::1 本机回环）
+  server: { port: 5173, host: '0.0.0.0' },
 })
