@@ -4,7 +4,7 @@ import { db } from '@/services/db'
 import { importFiles } from '@/services/importer'
 import { buildFeed, ShuffleBag } from '@/services/recommender'
 import { rebuildIndex, search, updateIndex } from '@/services/search'
-import { deleteFile } from '@/services/storage'
+import { deleteFile, requestPersistentStorage, storagePersisted } from '@/services/storage'
 
 export const useAppStore = defineStore('app', () => {
   const images = ref([])
@@ -16,11 +16,23 @@ export const useAppStore = defineStore('app', () => {
   const loading = ref(false)
   const initialized = ref(false)
   const pendingFeed = ref(null) // { ids, startIndex }，由检索页设置，FeedView 优先消费
+  const pendingSearch = ref(null) // { tagIds }，由标签页设置，SearchView 挂载时消费
+  const persistState = ref('unknown') // unknown | granted | denied | unsupported
+  let persistTried = false
+  let initPromise = null
 
   async function initialize() {
     if (initialized.value) return
-    await Promise.all([loadImages(), loadTags(), rebuildIndex()])
-    initialized.value = true
+    if (initPromise) return initPromise
+    initPromise = (async () => {
+      await Promise.all([loadImages(), loadTags(), rebuildIndex()])
+      initialized.value = true
+    })()
+    try {
+      await initPromise
+    } finally {
+      initPromise = null
+    }
   }
 
   async function loadImages() {
@@ -40,10 +52,10 @@ export const useAppStore = defineStore('app', () => {
     tags.value = await db.allTags()
   }
 
-  async function importPicked(files) {
+  async function importPicked(files, hooks = {}) {
     loading.value = true
     try {
-      const result = await importFiles(files)
+      const result = await importFiles(files, hooks)
       await loadImages()
       await rebuildIndex()
       await resetFeed()
@@ -51,6 +63,30 @@ export const useAppStore = defineStore('app', () => {
     } finally {
       loading.value = false
     }
+  }
+
+  /** 申请持久化存储，降低 Chrome 自动清理数据的概率 */
+  async function ensurePersistentStorage(force = false) {
+    if (persistTried && !force) return persistState.value
+    persistTried = true
+    if (!navigator.storage?.persist) {
+      persistState.value = 'unsupported'
+      return persistState.value
+    }
+    const result = await requestPersistentStorage()
+    persistState.value = !result.supported ? 'unsupported' : result.persisted ? 'granted' : 'denied'
+    return persistState.value
+  }
+
+  /** 刷新持久化状态（设置页打开时同步真实状态） */
+  async function refreshPersistState() {
+    if (!navigator.storage?.persist) {
+      persistState.value = 'unsupported'
+      return persistState.value
+    }
+    if (await storagePersisted()) persistState.value = 'granted'
+    else if (persistState.value !== 'denied') persistState.value = 'unknown'
+    return persistState.value
   }
 
   async function confirmCaption(id, text) {
@@ -101,6 +137,42 @@ export const useAppStore = defineStore('app', () => {
     await db.deleteImage(id)
     await db.deleteImageRelations(id)
     await updateIndex({ ...img, isDeleted: 1 })
+    await Promise.all([loadImages(), loadTrash()])
+  }
+
+  /** 批量收藏 / 取消收藏 */
+  async function setFavoriteMany(ids, value) {
+    for (const id of ids) {
+      const img = await db.getImage(id)
+      if (!img) continue
+      if (!!img.isFavorite === value) continue
+      img.isFavorite = value ? 1 : 0
+      await db.putImage(img)
+    }
+    await loadImages()
+  }
+
+  /** 批量添加 / 移除某个标签 */
+  async function applyTagMany(ids, tagId, add) {
+    for (const id of ids) {
+      const current = await db.tagsOfImage(id)
+      const next = add
+        ? Array.from(new Set([...current, tagId]))
+        : current.filter((t) => t !== tagId)
+      await db.setImageTags(id, next)
+    }
+  }
+
+  /** 批量软删除到回收站 */
+  async function softDeleteMany(ids) {
+    for (const id of ids) {
+      const img = await db.getImage(id)
+      if (!img) continue
+      img.isDeleted = 1
+      img.deletedAt = Date.now()
+      await db.putImage(img)
+      await updateIndex(img)
+    }
     await Promise.all([loadImages(), loadTrash()])
   }
 
@@ -164,6 +236,17 @@ export const useAppStore = defineStore('app', () => {
     pendingFeed.value = { ids: [...ids], startIndex }
   }
 
+  /** 标签页跳转检索：预选标签，SearchView 挂载时消费 */
+  function startSearchWith(tagIds = []) {
+    pendingSearch.value = { tagIds: [...tagIds] }
+  }
+
+  function consumePendingSearch() {
+    const p = pendingSearch.value
+    pendingSearch.value = null
+    return p
+  }
+
   /** FeedView 消费 pending：返回首张 ID，无则 null */
   function consumePendingFeed() {
     const p = pendingFeed.value
@@ -180,10 +263,12 @@ export const useAppStore = defineStore('app', () => {
   }
 
   return {
-    images, trash, tags, feed, feedMode, loading, initialized, pendingFeed,
+    images, trash, tags, feed, feedMode, loading, initialized, pendingFeed, pendingSearch, persistState,
     initialize, loadImages, loadTrash, loadTags, importPicked, confirmCaption,
-    toggleFavorite, softDelete, restoreImage, purgeImage, createTag, updateTag, deleteTag,
+    toggleFavorite, setFavoriteMany, applyTagMany, softDelete, softDeleteMany,
+    restoreImage, purgeImage, ensurePersistentStorage, refreshPersistState,
+    createTag, updateTag, deleteTag,
     setImageTags, tagsForImage, searchImages, recordEvent, resetFeed, nextImage,
-    startFeedFrom, consumePendingFeed,
+    startFeedFrom, startSearchWith, consumePendingSearch, consumePendingFeed,
   }
 })

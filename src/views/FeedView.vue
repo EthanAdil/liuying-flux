@@ -5,6 +5,8 @@ import { useToast } from '@/composables/useToast'
 import { useImageUrl } from '@/composables/useImageUrl'
 import CaptionOverlay from '@/components/CaptionOverlay.vue'
 import ImageActions from '@/components/ImageActions.vue'
+import PreloadImage from '@/components/PreloadImage.vue'
+import AppIcon from '@/components/AppIcon.vue'
 
 const store = useAppStore()
 const { show } = useToast()
@@ -14,6 +16,9 @@ const activeImage = computed(
   () => store.images.find((i) => i.id === activeId.value) ?? null,
 )
 const activeTags = ref([])
+const activeTagObjects = computed(() =>
+  store.tags.filter((t) => activeTags.value.includes(t.id)),
+)
 const activePath = computed(() => activeImage.value?.thumbMedium ?? '')
 const { url } = useImageUrl(activePath)
 
@@ -21,6 +26,31 @@ const total = computed(() => store.images.length)
 const position = computed(() => store.feed.indexOf(activeId.value ?? -1) + 1)
 const feedModeLabel = computed(() => (store.feedMode === 'personal' ? '个性推荐' : '随机刷图'))
 const enteredAt = ref(Date.now())
+
+// 界面显隐：单击切换沉浸模式，双击喜欢
+const uiVisible = ref(true)
+let tapTimer = 0
+const bursts = ref([])
+let burstSeq = 0
+
+// 首次进入的手势引导
+const HINT_KEY = 'flux.feed.hint.v1'
+const hintVisible = ref(false)
+let hintTimer = 0
+
+// 预加载：下一张、下下张、上一张
+const preloadPaths = computed(() => {
+  if (!activeImage.value) return []
+  const idx = store.feed.indexOf(activeImage.value.id)
+  if (idx < 0) return []
+  const ids = []
+  if (store.feed[idx + 1] != null) ids.push(store.feed[idx + 1])
+  if (store.feed[idx + 2] != null) ids.push(store.feed[idx + 2])
+  if (idx > 0) ids.push(store.feed[idx - 1])
+  return ids
+    .map((id) => store.images.find((i) => i.id === id)?.thumbMedium)
+    .filter(Boolean)
+})
 
 async function loadTags() {
   if (activeId.value == null) {
@@ -30,7 +60,15 @@ async function loadTags() {
   activeTags.value = await store.tagsForImage(activeId.value)
 }
 
+function dismissHint() {
+  if (!hintVisible.value) return
+  hintVisible.value = false
+  window.clearTimeout(hintTimer)
+  localStorage.setItem(HINT_KEY, '1')
+}
+
 async function advance() {
+  dismissHint()
   if (activeId.value != null) {
     const dwell = Date.now() - enteredAt.value
     await store.recordEvent({
@@ -54,14 +92,17 @@ async function advance() {
     activeId.value = next
   }
   enteredAt.value = Date.now()
+  uiVisible.value = true
   await loadTags()
 }
 
 async function goBack() {
+  dismissHint()
   const idx = store.feed.indexOf(activeId.value ?? -1)
   if (idx > 0) {
     activeId.value = store.feed[idx - 1]
     enteredAt.value = Date.now()
+    uiVisible.value = true
     await loadTags()
   }
 }
@@ -107,6 +148,29 @@ async function onTouchEnd(e) {
   else await goBack()
 }
 
+function spawnBurst(x, y) {
+  const id = ++burstSeq
+  bursts.value.push({ id, x, y })
+  window.setTimeout(() => {
+    bursts.value = bursts.value.filter((b) => b.id !== id)
+  }, 780)
+}
+
+function onPhotoTap(e) {
+  if (tapTimer) {
+    window.clearTimeout(tapTimer)
+    tapTimer = 0
+    uiVisible.value = true
+    spawnBurst(e.clientX, e.clientY)
+    if (activeImage.value && !activeImage.value.isFavorite) toggleFav()
+    return
+  }
+  tapTimer = window.setTimeout(() => {
+    tapTimer = 0
+    uiVisible.value = !uiVisible.value
+  }, 260)
+}
+
 async function setTags(ids) {
   if (activeId.value == null) return
   await store.setImageTags(activeId.value, ids)
@@ -135,6 +199,11 @@ async function toggleMode() {
 
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
+  try {
+    await store.initialize()
+  } catch {
+    /* 初始化错误由 App 统一提示 */
+  }
   const pending = store.consumePendingFeed()
   if (pending !== null) {
     activeId.value = pending
@@ -143,8 +212,16 @@ onMounted(async () => {
     activeId.value = store.nextImage() ?? null
   }
   await loadTags()
+  if (!localStorage.getItem(HINT_KEY)) {
+    hintVisible.value = true
+    hintTimer = window.setTimeout(dismissHint, 4200)
+  }
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  window.clearTimeout(tapTimer)
+  window.clearTimeout(hintTimer)
+})
 watch(() => store.images.length, async () => {
   if (activeId.value == null && store.images.length) {
     await store.resetFeed()
@@ -162,17 +239,38 @@ watch(() => store.images.length, async () => {
     @touchend.passive="onTouchEnd"
   >
     <template v-if="activeImage">
-      <img v-if="url" :src="url" class="photo" :alt="activeImage.caption || activeImage.originalName" />
-      <div class="gradient"></div>
+      <Transition name="photo" mode="out-in">
+        <img
+          v-if="url"
+          :key="activeImage.id"
+          :src="url"
+          class="photo"
+          :alt="activeImage.caption || activeImage.originalName"
+          draggable="false"
+        />
+      </Transition>
+      <div class="photo-tap" @click="onPhotoTap"></div>
+      <div class="gradient" :class="{ dim: !uiVisible }"></div>
 
-      <div class="topbar">
-        <span class="mode" @click="toggleMode">{{ feedModeLabel }}</span>
+      <div class="topbar" :class="{ hidden: !uiVisible }">
+        <button class="mode" @click="toggleMode">
+          <AppIcon name="sparkles" :size="14" />
+          {{ feedModeLabel }}
+        </button>
         <span class="progress">{{ position }} / {{ total }}</span>
       </div>
 
-      <CaptionOverlay :image="activeImage" @confirm="confirmCaption" />
+      <div class="progress-line" :style="{ width: `${total ? (position / total) * 100 : 0}%` }"></div>
+
+      <CaptionOverlay
+        v-show="uiVisible"
+        :image="activeImage"
+        :tags="activeTagObjects"
+        @confirm="confirmCaption"
+      />
 
       <ImageActions
+        v-show="uiVisible"
         :image="activeImage"
         :tag-ids="activeTags"
         :all-tags="store.tags"
@@ -180,25 +278,117 @@ watch(() => store.images.length, async () => {
         @set-tags="setTags"
       />
 
-      <button class="next" @click="advance" aria-label="下一张">↓</button>
+      <button v-show="uiVisible" class="next" @click="advance" aria-label="下一张">
+        <AppIcon name="chevronDown" :size="22" />
+      </button>
+
+      <Transition name="hint">
+        <div v-if="hintVisible" class="hint" @click="dismissHint">
+          <AppIcon name="arrowUp" :size="16" />
+          上滑切换 · 双击喜欢
+        </div>
+      </Transition>
+
+      <span
+        v-for="b in bursts"
+        :key="b.id"
+        class="burst"
+        :style="{ left: b.x + 'px', top: b.y + 'px' }"
+      >
+        <AppIcon name="heartFill" :size="96" />
+      </span>
+
+      <PreloadImage v-for="p in preloadPaths" :key="p" :path="p" />
     </template>
+
+    <div v-else-if="!store.initialized" class="empty">
+      <span class="spinner"><AppIcon name="spinner" :size="30" /></span>
+      <p class="empty-title">正在准备图库…</p>
+    </div>
+
     <div v-else class="empty">
       <div class="empty-logo">流影 Flux</div>
-      <p>还没有图片</p>
-      <p class="muted">去「资源」页导入图片，开始你的刷图之旅</p>
-      <button class="btn" @click="$router.push('/library')">去导入</button>
+      <p class="empty-title">还没有图片</p>
+      <p class="empty-desc">导入本地图片开始刷图，或在「发现」里逛一圈</p>
+      <div class="row">
+        <button class="btn" @click="$router.push('/library')">导入图片</button>
+        <button class="btn ghost" @click="$router.push('/gallery')">去发现</button>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.feed { position: relative; height: 100%; background: #000; overflow: hidden; user-select: none; }
+.feed { position: relative; height: 100%; background: #000; overflow: hidden; user-select: none; touch-action: manipulation; }
 .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.gradient { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(0,0,0,.55) 0%, transparent 22%, transparent 62%, rgba(0,0,0,.78) 100%); }
-.topbar { position: absolute; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; padding: 14px 16px; font-size: 13px; z-index: 3; }
-.mode { background: rgba(255,255,255,.12); padding: 4px 10px; border-radius: 999px; backdrop-filter: blur(6px); }
-.progress { color: #ddd; }
-.next { position: absolute; right: 16px; bottom: 26px; z-index: 4; width: 44px; height: 44px; border-radius: 50%; border: none; background: rgba(255,255,255,.14); backdrop-filter: blur(6px); font-size: 20px; }
-.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 24px; }
-.empty-logo { font-size: 34px; font-weight: 800; letter-spacing: 2px; }
+.photo-enter-active, .photo-leave-active { transition: opacity 0.16s ease; }
+.photo-enter-from, .photo-leave-to { opacity: 0; }
+.photo-tap { position: absolute; inset: 0; z-index: 1; }
+.gradient {
+  position: absolute; inset: 0; pointer-events: none; z-index: 2;
+  background: linear-gradient(180deg, rgba(0,0,0,.6) 0%, transparent 20%, transparent 58%, rgba(0,0,0,.82) 100%);
+  transition: opacity .2s ease;
+}
+.gradient.dim { opacity: .25; }
+
+.topbar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 4;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: calc(12px + var(--safe-top)) 14px 10px;
+  transition: opacity .18s ease, transform .18s ease;
+}
+.topbar.hidden { opacity: 0; transform: translateY(-8px); pointer-events: none; }
+.mode {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 12px; border: 1px solid rgba(255,255,255,.14);
+  border-radius: 999px; background: rgba(20,20,26,.6); color: #fff;
+  font-size: 12.5px; backdrop-filter: blur(12px);
+}
+.mode:active { background: rgba(40,40,50,.75); }
+.progress { font-size: 12.5px; color: rgba(255,255,255,.82); letter-spacing: .3px; }
+.progress-line {
+  position: absolute; top: 0; left: 0; height: 2px; z-index: 5;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width .25s ease; border-radius: 0 2px 2px 0;
+}
+.next {
+  position: absolute; right: 16px; bottom: calc(22px + var(--safe-bottom)); z-index: 5;
+  width: 44px; height: 44px; display: grid; place-items: center;
+  border: 1px solid rgba(255,255,255,.14); border-radius: 50%;
+  background: rgba(20,20,26,.55); color: #fff; backdrop-filter: blur(12px);
+}
+.next:active { background: rgba(40,40,50,.8); }
+
+.hint {
+  position: absolute; left: 50%; top: 18%; z-index: 6;
+  transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 9px 16px; border-radius: 999px;
+  background: rgba(20,20,26,.72); border: 1px solid rgba(255,255,255,.14);
+  color: #fff; font-size: 13px; backdrop-filter: blur(14px);
+}
+.hint-enter-active, .hint-leave-active { transition: opacity .25s ease, transform .25s ease; }
+.hint-enter-from, .hint-leave-to { opacity: 0; transform: translate(-50%, 6px); }
+
+.burst {
+  position: fixed; z-index: 7; pointer-events: none;
+  color: var(--accent); transform: translate(-50%, -50%);
+  filter: drop-shadow(0 6px 18px rgba(255, 45, 85, 0.5));
+  animation: burst 0.78s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+@keyframes burst {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.4); }
+  30% { opacity: 1; transform: translate(-50%, -50%) scale(1.15); }
+  100% { opacity: 0; transform: translate(-50%, -85%) scale(0.9); }
+}
+
+.empty {
+  height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; text-align: center; padding: 24px;
+}
+.empty-logo { font-size: 32px; font-weight: 800; letter-spacing: 3px; margin-bottom: 2px; }
+.empty-title { margin: 0; font-size: 15px; color: var(--text-2); }
+.empty-desc { margin: 0 0 8px; font-size: 13px; color: var(--text-3); max-width: 280px; line-height: 1.6; }
+.spinner { color: var(--accent); animation: spin 0.9s linear infinite; display: inline-flex; }
+@keyframes spin { to { transform: rotate(360deg); } }
 </style>

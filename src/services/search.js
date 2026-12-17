@@ -28,7 +28,8 @@ export async function rebuildIndex() {
     searchOptions: { prefix: true, fuzzy: 0, combineWith: 'OR' },
   })
   indexedIds = new Set()
-  const images = (await db.allImages()).filter((i) => !i.isDeleted && i.caption)
+  // 文件名对所有图片可检索；候选配文仍不入索引，确认后才参与检索
+  const images = (await db.allImages()).filter((i) => !i.isDeleted)
   for (const img of images) index.add(img)
   indexedIds = new Set(images.map((i) => i.id))
 }
@@ -37,7 +38,7 @@ export async function updateIndex(image) {
   if (!index) await rebuildIndex()
   if (!index) return
   const has = indexedIds.has(image.id)
-  const should = !image.isDeleted && !!image.caption
+  const should = !image.isDeleted && !!(image.caption || image.originalName)
   if (has && !should) {
     index.discard(image.id)
     indexedIds.delete(image.id)

@@ -82,12 +82,27 @@ async function importOne(file) {
   return 'ok'
 }
 
-export async function importFiles(files) {
-  const result = { imported: 0, duplicated: 0, failed: 0, errors: [] }
+export async function importFiles(files, hooks = {}) {
+  const { onProgress, shouldStop } = hooks
+  const result = { imported: 0, duplicated: 0, failed: 0, errors: [], cancelled: false }
   const { quota, usage } = await storageUsage()
   let remaining = quota > 0 ? quota - usage : Number.POSITIVE_INFINITY
+  const total = files.length
 
-  for (const file of files) {
+  for (let i = 0; i < total; i++) {
+    const file = files[i]
+    if (shouldStop?.()) {
+      result.cancelled = true
+      break
+    }
+    onProgress?.({
+      index: i + 1,
+      total,
+      name: file.name,
+      imported: result.imported,
+      duplicated: result.duplicated,
+      failed: result.failed,
+    })
     if (!SUPPORTED.test(file.type)) {
       result.failed++
       result.errors.push(`${file.name}: 不支持的格式`)

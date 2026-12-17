@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useToast } from '@/composables/useToast'
 import { BASE_URL } from '@/config'
+import AppIcon from '@/components/AppIcon.vue'
 
 const { show } = useToast()
 const data = ref({ photos: [], fetchedAt: '', source: '' })
@@ -242,13 +243,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   <div class="gallery">
     <!-- 视图顶部工具条 -->
     <div class="toolbar">
-      <button class="title" @click="showFilter = !showFilter">发现图库 ▾</button>
+      <button class="title" @click="showFilter = !showFilter">
+        <AppIcon name="sparkles" :size="16" />
+        发现图库
+        <AppIcon name="chevronDown" :size="14" class="chev" />
+      </button>
       <div class="tools">
         <span class="count">{{ filtered.length }} 张</span>
-        <div class="switch">
-          <button :class="{ on: view === 'grid' }" @click="setView('grid')">▦ 瀑布流</button>
-          <button :class="{ on: view === 'full' }" @click="setView('full')">▣ 全屏</button>
+        <div class="seg">
+          <button :class="{ on: view === 'grid' }" @click="setView('grid')">
+            <AppIcon name="grid" :size="14" />
+            瀑布流
+          </button>
+          <button :class="{ on: view === 'full' }" @click="setView('full')">
+            <AppIcon name="expand" :size="14" />
+            全屏
+          </button>
         </div>
+        <button class="icon-btn filter-btn" :class="{ on: selectedTag || query }" aria-label="筛选" @click="showFilter = true">
+          <AppIcon name="filter" :size="17" />
+        </button>
       </div>
     </div>
 
@@ -256,8 +270,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <div v-show="view === 'grid'" ref="gridScroll" class="grid-scroll" @scroll.passive="onGridScroll">
       <p class="tip muted" v-if="data.fetchedAt">
         来自 <a :href="data.source" target="_blank" rel="noopener">来源站</a> · 更新于 {{ new Date(data.fetchedAt).toLocaleDateString() }} · 向下滚动持续加载
-      </p>
-      <div class="waterfall">
+      </p>      <div class="waterfall">
         <div v-for="p in gridItems" :key="p._key" class="tile" @click="lightbox = p">
           <img
             :src="p.imageUrl"
@@ -295,17 +308,30 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <div class="progress">{{ position }} / {{ total }}</div>
         <div class="info">
           <p class="cap">{{ current.caption || '（无配文）' }}</p>
-          <p class="muted-small">@{{ current.author || '匿名' }} · {{ current.width }}×{{ current.height }}</p>
+          <p class="muted-small">
+            @{{ current.author || '匿名' }} · {{ current.width }}×{{ current.height }}
+            <span v-if="current.likes"> · ♥ {{ current.likes }}</span>
+          </p>
           <div class="chips">
-            <span v-for="t in current.tags" :key="t" class="chip">#{{ t }}</span>
+            <span v-for="t in (current.tags || []).slice(0, 4)" :key="t" class="chip">#{{ t }}</span>
           </div>
           <div class="row">
-            <button class="btn ghost" @click="lightbox = current">看大图</button>
-            <button class="btn ghost" @click="openSource(current)">查看来源</button>
+            <button class="btn sm ghost" @click="lightbox = current">
+              <AppIcon name="eye" :size="14" />
+              看大图
+            </button>
+            <button class="btn sm ghost" @click="openSource(current)">
+              <AppIcon name="external" :size="14" />
+              查看来源
+            </button>
           </div>
         </div>
-        <button class="nav next" @click="advance" aria-label="下一张">↓</button>
-        <button class="nav prev" @click="goBack" aria-label="上一张">↑</button>
+        <button class="nav next" @click="advance" aria-label="下一张">
+          <AppIcon name="chevronDown" :size="20" />
+        </button>
+        <button class="nav prev" @click="goBack" aria-label="上一张">
+          <AppIcon name="arrowUp" :size="20" />
+        </button>
 
         <!-- 缩略图预览条：前后各 10 张，点击直接跳转 -->
         <div ref="thumbStrip" class="thumbs" @touchstart.stop @touchend.stop>
@@ -328,6 +354,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
       </template>
       <div v-else-if="!loading" class="empty">
+        <span class="es-icon"><AppIcon name="sparkles" :size="26" /></span>
         <div class="empty-logo">流影 Flux</div>
         <p>没有匹配的图片</p>
         <button class="btn" @click="showFilter = true">调整筛选</button>
@@ -337,12 +364,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <!-- 筛选浮层（两视图共用） -->
     <transition name="slide">
       <div v-if="showFilter" class="filter-panel" @wheel.stop>
-        <h2>发现图库</h2>
+        <div class="filter-head">
+          <h2>发现图库</h2>
+          <button class="icon-btn" aria-label="关闭筛选" @click="showFilter = false">
+            <AppIcon name="close" :size="16" />
+          </button>
+        </div>
         <p class="muted">
           图片直链显示，来自 <a :href="data.source" target="_blank" rel="noopener">来源站</a>，仅供个人浏览，版权归原作者。
           <span v-if="data.fetchedAt">更新于 {{ new Date(data.fetchedAt).toLocaleDateString() }}</span>
         </p>
-        <input v-model="query" placeholder="搜索配文 / 标签 / 作者…" />
+        <div class="search-box">
+          <AppIcon name="search" :size="17" />
+          <input v-model="query" placeholder="搜索配文 / 标签 / 作者" />
+        </div>
         <div class="chips" v-if="tags.length">
           <button class="chip" :class="{ on: !selectedTag }" @click="selectedTag = ''">全部</button>
           <button
@@ -354,13 +389,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           >{{ t }}</button>
         </div>
         <p class="muted">当前 {{ filtered.length }} 张 · 瀑布流向下持续加载，全屏上下滑动切图</p>
-        <button class="btn" @click="showFilter = false">返回浏览</button>
+        <button class="btn block" @click="showFilter = false">返回浏览</button>
       </div>
     </transition>
 
     <!-- 灯箱（两视图共用） -->
     <div v-if="lightbox" class="lightbox" @click.self="lightbox = null">
-      <button class="close" @click="lightbox = null">✕</button>
+      <button class="close" aria-label="关闭" @click="lightbox = null">
+        <AppIcon name="close" :size="18" />
+      </button>
       <img :src="lightbox.imageUrl" referrerpolicy="no-referrer" />
       <div class="lb-meta">
         <p>{{ lightbox.caption || '（无配文）' }}</p>
@@ -368,7 +405,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <div class="chips">
           <span v-for="t in lightbox.tags" :key="t" class="chip">#{{ t }}</span>
         </div>
-        <button class="btn" @click="openSource(lightbox)">查看来源</button>
+        <button class="btn sm" @click="openSource(lightbox)">查看来源</button>
       </div>
     </div>
   </div>
@@ -376,68 +413,120 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <style scoped>
 .gallery { position: relative; height: 100%; background: #000; display: flex; flex-direction: column; overflow: hidden; }
-.toolbar { position: relative; z-index: 6; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #101014; border-bottom: 1px solid rgba(255,255,255,.07); }
-.title { background: rgba(255,255,255,.1); color: #fff; border: none; padding: 6px 12px; border-radius: 999px; font-size: 13px; cursor: pointer; }
-.tools { display: flex; align-items: center; gap: 10px; }
-.count { color: #888; font-size: 12px; }
-.switch { display: flex; background: rgba(255,255,255,.08); border-radius: 999px; padding: 2px; }
-.switch button { border: none; background: transparent; color: #aaa; font-size: 12px; padding: 5px 10px; border-radius: 999px; cursor: pointer; }
-.switch button.on { background: #ff3b5c; color: #fff; }
+.toolbar {
+  position: relative; z-index: 6; flex: none;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+  background: rgba(12, 12, 16, 0.94); backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--line);
+}
+.title {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--surface-2); color: var(--text);
+  font-size: 13px; font-weight: 600;
+}
+.title .chev { color: var(--text-3); }
+.tools { display: flex; align-items: center; gap: 8px; }
+.count { color: var(--text-3); font-size: 12px; }
+.filter-btn { width: 34px; height: 34px; border-radius: 10px; }
 
 .grid-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 20px; -webkit-overflow-scrolling: touch; }
-.tip { padding: 10px 4px; }
+.tip { padding: 10px 4px; font-size: 12px; }
+.tip a { color: #7dc4ff; }
 .waterfall { columns: 2; column-gap: 8px; }
-.tile { break-inside: avoid; margin-bottom: 8px; border-radius: 10px; overflow: hidden; background: #16161a; cursor: pointer; }
+.tile {
+  break-inside: avoid; margin-bottom: 8px; border-radius: 12px; overflow: hidden;
+  background: var(--surface); cursor: pointer; border: 1px solid var(--line);
+  transition: transform 0.16s ease;
+}
+.tile:active { transform: scale(0.985); }
 .tile img { width: 100%; display: block; }
-.tile-cap { padding: 7px 8px 9px; }
-.cap { font-size: 12px; color: #ddd; display: block; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-cap { padding: 7px 9px 9px; }
+.cap { font-size: 12px; color: var(--text-2); display: block; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tags { display: flex; gap: 6px; flex-wrap: wrap; }
-.tag { font-size: 10px; color: #ff7a90; }
-.loader, .empty-inline { text-align: center; color: #666; font-size: 12px; padding: 18px 0; }
+.tag { font-size: 10px; color: #ff8299; }
+.loader, .empty-inline { text-align: center; color: var(--text-3); font-size: 12px; padding: 18px 0; }
 
-.gfeed { position: relative; flex: 1; min-height: 0; background: #000; overflow: hidden; user-select: none; }
+.gfeed { position: relative; flex: 1; min-height: 0; background: #000; overflow: hidden; user-select: none; touch-action: manipulation; }
 .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.gradient { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(0,0,0,.5) 0%, transparent 20%, transparent 58%, rgba(0,0,0,.82) 100%); }
-.progress { position: absolute; top: 14px; right: 16px; color: #ddd; font-size: 13px; z-index: 3; }
-.info { position: absolute; left: 16px; right: 76px; bottom: 100px; color: #fff; z-index: 3; }
-.muted-small { color: #aaa; font-size: 12px; margin: 0 0 8px; }
+.gradient { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(0,0,0,.55) 0%, transparent 20%, transparent 58%, rgba(0,0,0,.85) 100%); }
+.progress {
+  position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); right: 16px; z-index: 3;
+  padding: 4px 10px; border-radius: 999px; font-size: 12px; color: #ddd;
+  background: rgba(20,20,26,.55); border: 1px solid rgba(255,255,255,.1); backdrop-filter: blur(10px);
+}
+.info {
+  position: absolute; left: 12px; right: 78px; bottom: 98px; z-index: 3;
+  padding: 12px 14px; border-radius: 16px; color: #fff;
+  background: rgba(16,16,21,.5); border: 1px solid rgba(255,255,255,.09);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+}
+.info .cap { font-size: 14px; line-height: 1.55; color: #f5f5f7; white-space: normal; margin-bottom: 4px; }
+.muted-small { color: rgba(255,255,255,.6); font-size: 11.5px; margin: 0 0 8px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-.chip { font-size: 11px; color: #ff9aab; background: rgba(255,255,255,.08); padding: 4px 9px; border-radius: 999px; border: none; }
+.chip { font-size: 11px; color: #ffb3c2; background: rgba(255,255,255,.1); padding: 3px 8px; border-radius: 999px; border: none; }
 button.chip { cursor: pointer; }
-button.chip.on { background: #ff3b5c; color: #fff; }
-.row { display: flex; gap: 8px; }
-.btn { background: #ff3b5c; color: #fff; border: none; border-radius: 10px; padding: 9px 14px; font-size: 13px; cursor: pointer; }
-.btn.ghost { background: rgba(255,255,255,.14); }
-.nav { position: absolute; right: 16px; z-index: 4; width: 44px; height: 44px; border-radius: 50%; border: none; background: rgba(255,255,255,.14); backdrop-filter: blur(6px); font-size: 20px; color: #fff; cursor: pointer; }
-.nav.next { bottom: 106px; }
-.nav.prev { bottom: 160px; }
+button.chip.on { background: var(--accent); color: #fff; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.nav {
+  position: absolute; right: 16px; z-index: 4; width: 44px; height: 44px;
+  display: grid; place-items: center; border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.14); background: rgba(20,20,26,.55);
+  color: #fff; cursor: pointer; backdrop-filter: blur(12px);
+}
+.nav:active { background: rgba(40,40,50,.8); }
+.nav.next { bottom: 104px; }
+.nav.prev { bottom: 156px; }
 .thumbs {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 5;
   display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden;
-  padding: 24px 12px calc(10px + env(safe-area-inset-bottom));
+  padding: 24px 12px calc(10px + var(--safe-bottom));
   background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.75) 34%, rgba(0,0,0,.92) 100%);
   -webkit-overflow-scrolling: touch; scrollbar-width: none;
 }
 .thumbs::-webkit-scrollbar { display: none; }
 .thumb {
   flex: none; width: 44px; height: 56px; padding: 0; border: 2px solid transparent;
-  border-radius: 6px; overflow: hidden; background: #222; opacity: .7;
-  transition: opacity .15s ease, border-color .15s ease;
+  border-radius: 7px; overflow: hidden; background: #222; opacity: .68;
+  transition: opacity .15s ease, border-color .15s ease, transform .15s ease;
 }
-.thumb.on { border-color: #ff3b5c; opacity: 1; }
+.thumb.on { border-color: var(--accent); opacity: 1; transform: translateY(-1px); }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #fff; }
-.empty-logo { font-size: 34px; font-weight: 800; letter-spacing: 2px; }
+.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: #fff; padding: 24px; text-align: center; }
+.empty .es-icon {
+  width: 58px; height: 58px; display: grid; place-items: center; border-radius: 20px;
+  background: var(--surface-2); border: 1px solid var(--line); color: var(--text-3);
+}
+.empty-logo { font-size: 26px; font-weight: 800; letter-spacing: 3px; margin-top: 2px; }
+.empty p { margin: 0; color: var(--text-2); font-size: 13px; }
 
-.muted { color: #aaa; font-size: 12px; margin: 0 0 8px; line-height: 1.6; }
-a { color: #6cf; }
-.filter-panel { position: absolute; inset: 0; z-index: 8; background: #101014; padding: 20px; overflow-y: auto; }
-.filter-panel h2 { margin: 0 0 6px; font-size: 18px; color: #fff; }
-.filter-panel input { width: 100%; box-sizing: border-box; margin: 8px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,.12); background: #1c1c22; color: #fff; }
-.lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.96); z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; overflow-y: auto; }
-.lightbox img { max-width: 100%; max-height: 70vh; object-fit: contain; }
-.close { position: absolute; top: 16px; right: 16px; background: rgba(255,255,255,.15); border: none; border-radius: 50%; width: 36px; height: 36px; color: #fff; }
-.lb-meta { color: #fff; margin-top: 12px; text-align: center; max-width: 520px; }
+.muted { color: var(--text-2); font-size: 12px; margin: 0 0 8px; line-height: 1.6; }
+.filter-panel { position: absolute; inset: 0; z-index: 20; background: var(--bg-page); padding: 20px 16px calc(24px + var(--safe-bottom)); overflow-y: auto; }
+.filter-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.filter-panel h2 { margin: 0; font-size: 20px; color: var(--text); }
+.filter-panel .search-box { margin: 12px 0; }
+.filter-panel .btn.block { margin-top: 14px; }
+.lightbox {
+  position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.96);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 20px; overflow-y: auto;
+}
+.lightbox img { max-width: 100%; max-height: 68vh; object-fit: contain; border-radius: 8px; }
+.close {
+  position: absolute; top: calc(16px + env(safe-area-inset-top, 0px)); right: 16px;
+  width: 38px; height: 38px; display: grid; place-items: center;
+  background: rgba(255,255,255,.14); border: none; border-radius: 50%; color: #fff;
+}
+.lb-meta { color: #fff; margin-top: 14px; text-align: center; max-width: 520px; }
+.lb-meta .chips { justify-content: center; margin-top: 8px; }
 .slide-enter-active, .slide-leave-active { transition: transform .2s ease, opacity .2s ease; }
 .slide-enter-from, .slide-leave-to { transform: translateY(100%); opacity: 0; }
+
+@media (max-width: 430px) {
+  .toolbar { padding-left: 10px; padding-right: 10px; }
+  .count { display: none; }
+  .seg button { padding: 6px 9px; font-size: 12px; }
+  .title { padding: 6px 10px; font-size: 12.5px; }
+}
 </style>

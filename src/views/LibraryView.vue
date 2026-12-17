@@ -5,17 +5,16 @@ import { useToast } from '@/composables/useToast'
 import { useImageUrl } from '@/composables/useImageUrl'
 import { collectFromDirectory } from '@/services/importer'
 import ImageTile from '@/components/ImageTile.vue'
+import AppIcon from '@/components/AppIcon.vue'
 
 const store = useAppStore()
 const { show } = useToast()
 
 // 能力检测：移动端 webkitdirectory 不可用（Android Chrome 选目录会退化为单文件甚至崩溃，
-// iOS 无效），showDirectoryPicker 在移动端也抛 NotSupportedError。故目录入口仅在可用时显示。
+// iOS 无效），showDirectoryPicker 在移动端也抛 NotSupportedError。
 const isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent)
-const canAuthDir = typeof navigator.showDirectoryPicker === 'function'
+const useDirPicker = typeof navigator.showDirectoryPicker === 'function'
 
-// 是否以「添加到桌面」的独立应用形态运行：此类容器的文件选择器由厂商实现，
-// 部分机型（如 HyperOS）可能因缺少相册/媒体权限而不弹窗，需要给出排查提示。
 const isStandalone =
   ['standalone', 'fullscreen', 'minimal-ui'].some(
     (mode) =>
@@ -24,6 +23,7 @@ const isStandalone =
   ) || window.navigator.standalone === true
 
 const fileInput = ref(null)
+const folderInput = ref(null)
 const pickerStuck = ref(false)
 let pickerTimer = 0
 
@@ -33,81 +33,240 @@ function clearPickerTimer() {
 }
 
 function pickFiles() {
+  if (store.loading) return
   pickerStuck.value = false
-  // 在用户手势中同步调用原生 input 的 click()，不依赖 label 转发或隐藏元素的合成点击，
-  // 兼容多数 Android WebView / 厂商 PWA 容器
+  // 在用户手势中同步调用原生 input 的 click()，不依赖 label 转发或隐藏元素的合成点击
   fileInput.value?.click()
   clearPickerTimer()
   if (!isMobile && !isStandalone) return
-  // 选择器弹出时页面会进入后台或失焦；3 秒后页面仍在前台则说明选择器没有弹出
   pickerTimer = setTimeout(() => {
     if (!document.hidden) pickerStuck.value = true
   }, 3000)
 }
 
+function pickFolder() {
+  if (store.loading) return
+  if (useDirPicker) {
+    grantDirectory()
+    return
+  }
+  folderInput.value?.click()
+}
+
 function onVisibilityChange() {
   if (document.hidden) clearPickerTimer()
 }
-
-// 部分容器以浮层方式打开选择器，页面不一定进入后台，但窗口会失焦
 function onWindowBlur() {
   clearPickerTimer()
 }
 
-async function onFiles(e) {
+// ---------- 导入流程 ----------
+const dragging = ref(false)
+const importing = ref(null) // { index, total, name, imported, duplicated, failed }
+const importResult = ref(null)
+let cancelRequested = false
+
+const progressPct = computed(() => {
+  if (!importing.value?.total) return 0
+  return Math.min(100, Math.round((importing.value.index / importing.value.total) * 100))
+})
+
+function summary(r) {
+  const parts = []
+  if (r.cancelled) parts.push('已停止')
+  if (r.imported) parts.push(`导入 ${r.imported} 张`)
+  if (r.duplicated) parts.push(`跳过重复 ${r.duplicated} 张`)
+  if (r.failed) parts.push(`失败 ${r.failed} 张`)
+  return parts.join(' · ') || '没有可导入的图片'
+}
+
+async function runImport(files) {
+  const list = Array.from(files || [])
+  if (!list.length || importing.value) return
   clearPickerTimer()
   pickerStuck.value = false
+  importResult.value = null
+  cancelRequested = false
+  importing.value = { index: 0, total: list.length, name: '', imported: 0, duplicated: 0, failed: 0 }
+  store.ensurePersistentStorage().catch(() => undefined)
+  try {
+    const r = await store.importPicked(list, {
+      onProgress: (p) => {
+        importing.value = p
+      },
+      shouldStop: () => cancelRequested,
+    })
+    importResult.value = { ...r, total: list.length }
+    show(summary(r))
+  } catch (e) {
+    show(e instanceof Error ? e.message : '导入失败')
+  } finally {
+    importing.value = null
+    cancelRequested = false
+  }
+}
+
+function cancelImport() {
+  cancelRequested = true
+  show('正在停止导入…')
+}
+
+async function onFiles(e) {
   const files = Array.from(e.target.files || [])
   e.target.value = ''
-  if (!files.length) return
-  const r = await store.importPicked(files)
-  show(`导入 ${r.imported} 张，重复 ${r.duplicated} 张，失败 ${r.failed} 张`)
+  await runImport(files)
 }
 
 async function onDirectory(e) {
   const files = Array.from(e.target.files || [])
-  if (!files.length) return
-  const r = await store.importPicked(files)
-  show(`导入 ${r.imported} 张，重复 ${r.duplicated} 张`)
   e.target.value = ''
+  if (files.length) await runImport(files)
 }
 
 async function grantDirectory() {
-  const nav = navigator
-  if (!nav.showDirectoryPicker) {
-    show('当前浏览器不支持目录授权，请用多文件选择')
-    return
-  }
   try {
-    const handle = await nav.showDirectoryPicker()
+    const handle = await navigator.showDirectoryPicker()
     const picked = await collectFromDirectory(handle)
-    const r = await store.importPicked(picked.map((x) => x.file))
-    show(`已从文件夹导入 ${r.imported} 张，重复 ${r.duplicated} 张`)
+    if (!picked.length) {
+      show('文件夹里没有支持的图片')
+      return
+    }
+    await runImport(picked.map((x) => x.file))
   } catch {
     // 用户取消
   }
 }
 
 function onDrop(e) {
+  dragging.value = false
   const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'))
-  if (files.length) store.importPicked(files).then((r) => show(`拖入导入 ${r.imported} 张`))
+  if (files.length) runImport(files)
 }
 
-function candidates() {
-  return store.images.filter((i) => i.captionStatus === 'candidate').length
+function onDragLeave(e) {
+  if (!e.currentTarget?.contains?.(e.relatedTarget)) dragging.value = false
 }
 
-// ---------- 图片管理 ----------
-const showTrash = ref(false)
+function onPaste(e) {
+  if (document.activeElement?.tagName === 'TEXTAREA' || document.activeElement?.tagName === 'INPUT') return
+  const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'))
+  if (files.length) {
+    e.preventDefault()
+    runImport(files)
+  }
+}
+
+// ---------- 筛选 ----------
+const filter = ref('all') // all | favorite | candidate | trash
+const counts = computed(() => ({
+  all: store.images.length,
+  favorite: store.images.filter((i) => i.isFavorite).length,
+  candidate: store.images.filter((i) => i.captionStatus === 'candidate').length,
+  trash: store.trash.length,
+}))
+
+const visibleImages = computed(() => {
+  if (filter.value === 'trash') return store.trash
+  let list = store.images
+  if (filter.value === 'favorite') list = list.filter((i) => i.isFavorite)
+  if (filter.value === 'candidate') list = list.filter((i) => i.captionStatus === 'candidate')
+  return list
+})
+
+function setFilter(next) {
+  filter.value = next
+  exitSelection()
+  if (next === 'trash') store.loadTrash()
+}
+
+// ---------- 批量选择 ----------
+const selecting = ref(false)
+const selectedIds = ref([])
+const selectedSet = computed(() => new Set(selectedIds.value))
+const allSelected = computed(
+  () => visibleImages.value.length > 0 && selectedIds.value.length === visibleImages.value.length,
+)
+
+function toggleSelectMode() {
+  selecting.value = !selecting.value
+  selectedIds.value = []
+}
+
+function exitSelection() {
+  selecting.value = false
+  selectedIds.value = []
+  showBatchTags.value = false
+  confirmBatchDelete.value = false
+}
+
+function toggleSelect(id) {
+  selectedIds.value = selectedIds.value.includes(id)
+    ? selectedIds.value.filter((x) => x !== id)
+    : [...selectedIds.value, id]
+}
+
+function selectAll() {
+  selectedIds.value = allSelected.value ? [] : visibleImages.value.map((i) => i.id)
+}
+
+function onTileClick(img) {
+  if (selecting.value) {
+    toggleSelect(img.id)
+    return
+  }
+  openDetail(img)
+}
+
+const confirmBatchDelete = ref(false)
+
+async function batchFavorite() {
+  if (!selectedIds.value.length) return
+  const selected = store.images.filter((i) => selectedSet.value.has(i.id))
+  const allFav = selected.length > 0 && selected.every((i) => i.isFavorite)
+  await store.setFavoriteMany(selectedIds.value, !allFav)
+  show(allFav ? '已取消收藏' : '已收藏所选图片')
+}
+
+const showBatchTags = ref(false)
+const batchTagIds = ref([])
+
+async function openBatchTags() {
+  if (!selectedIds.value.length) return
+  const sets = await Promise.all(selectedIds.value.map((id) => store.tagsForImage(id)))
+  batchTagIds.value = sets.length
+    ? sets.reduce((acc, curr) => acc.filter((t) => curr.includes(t)))
+    : []
+  showBatchTags.value = true
+}
+
+async function toggleBatchTag(tagId) {
+  const add = !batchTagIds.value.includes(tagId)
+  await store.applyTagMany(selectedIds.value, tagId, add)
+  batchTagIds.value = add
+    ? [...batchTagIds.value, tagId]
+    : batchTagIds.value.filter((t) => t !== tagId)
+}
+
+async function batchDelete() {
+  if (!selectedIds.value.length) return
+  if (!confirmBatchDelete.value) {
+    confirmBatchDelete.value = true
+    return
+  }
+  const n = selectedIds.value.length
+  await store.softDeleteMany(selectedIds.value)
+  exitSelection()
+  show(`已将 ${n} 张移入回收站`)
+}
+
+// ---------- 单图管理 ----------
 const active = ref(null)
 const activeTags = ref([])
 const draft = ref('')
-const confirmAction = ref('') // '' | 'trash' | 'purge'：面板内的二次确认，避免原生弹窗
+const confirmAction = ref('') // '' | 'trash' | 'purge'
 const isTrashActive = computed(() => !!active.value?.isDeleted)
 const activePath = computed(() => active.value?.thumbMedium ?? '')
 const { url: activeUrl } = useImageUrl(activePath)
-
-const list = computed(() => (showTrash.value ? store.trash : store.images))
 
 function findImage(id) {
   return store.images.find((i) => i.id === id) || store.trash.find((i) => i.id === id) || null
@@ -123,11 +282,6 @@ async function openDetail(img) {
 function closeDetail() {
   active.value = null
   confirmAction.value = ''
-}
-
-async function toggleTrash() {
-  showTrash.value = !showTrash.value
-  await store.loadTrash()
 }
 
 async function saveCaption() {
@@ -191,118 +345,296 @@ function fmtSize(bytes) {
     : `${Math.max(1, Math.round(bytes / 1024))} KB`
 }
 
-onMounted(() => {
+function onKeydown(e) {
+  if (e.key !== 'Escape') return
+  if (active.value) closeDetail()
+  else if (showBatchTags.value) showBatchTags.value = false
+  else if (selecting.value) exitSelection()
+}
+
+onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('blur', onWindowBlur)
-  store.loadTrash()
+  window.addEventListener('paste', onPaste)
+  window.addEventListener('keydown', onKeydown)
+  try {
+    await store.initialize()
+  } catch {
+    /* 初始化错误由 App 统一提示 */
+  }
+  await store.loadTrash()
 })
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('paste', onPaste)
+  window.removeEventListener('keydown', onKeydown)
   clearPickerTimer()
 })
 </script>
 
 <template>
-  <div class="page" @dragover.prevent @drop.prevent="onDrop">
-    <div class="card">
-      <h2>导入图片</h2>
-      <p class="muted">图片只保存在你的浏览器本地，不会上传。手机上请在相册里一次勾选多张导入。</p>
-      <div class="row" style="flex-wrap: wrap">
-        <button class="btn" :disabled="store.loading" @click="pickFiles">
-          {{ store.loading ? '导入中…' : '选择图片（可多选）' }}
-        </button>
-        <!-- 保持渲染、剪切为 1px：由按钮在用户手势中触发原生 input，兼容独立应用容器 -->
-        <input
-          ref="fileInput"
-          class="file-input"
-          type="file"
-          accept="image/*"
-          multiple
-          :disabled="store.loading"
-          @change="onFiles"
-        />
-        <label v-if="!isMobile" class="btn ghost pick-btn">
-          选择文件夹
-          <input type="file" webkitdirectory directory multiple @change="onDirectory" />
-        </label>
-        <button v-if="canAuthDir" class="btn ghost" @click="grantDirectory">授权目录（批量）</button>
+  <div
+    class="page"
+    @dragover.prevent="dragging = true"
+    @dragleave="onDragLeave"
+    @drop.prevent="onDrop"
+  >
+    <div class="page-head">
+      <div>
+        <h1>资源</h1>
+        <div class="sub">共 {{ counts.all }} 张 · 待确认配文 {{ counts.candidate }} 张</div>
       </div>
-      <p v-if="isMobile" class="muted" style="margin-top: 10px">
-        手机浏览器不支持选择整个文件夹。请在相册/文件管理器中一次勾选多张图片导入。
-      </p>
+      <div class="head-actions">
+        <button
+          v-if="filter !== 'trash' && store.images.length"
+          class="btn sm"
+          :class="selecting ? 'ghost' : 'outline'"
+          @click="toggleSelectMode"
+        >
+          <AppIcon :name="selecting ? 'close' : 'check'" :size="15" />
+          {{ selecting ? '退出' : '管理' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- 导入区 -->
+    <div class="card import-card" :class="{ dragging, busy: store.loading }">
+      <div
+        class="import-main"
+        role="button"
+        tabindex="0"
+        @click="pickFiles"
+        @keydown.enter="pickFiles"
+        @keydown.space.prevent="pickFiles"
+      >
+        <span class="import-icon"><AppIcon name="imagePlus" :size="26" /></span>
+        <div class="import-text">
+          <h3>{{ store.loading ? '导入中…' : '导入图片' }}</h3>
+          <p>点击选择 · 拖拽到这里 · 桌面端支持 Ctrl+V 粘贴</p>
+        </div>
+        <button class="btn" :disabled="store.loading" @click.stop="pickFiles">选择图片</button>
+      </div>
+
+      <div class="import-foot">
+        <button v-if="!isMobile" class="link-btn" :disabled="store.loading" @click="pickFolder">
+          <AppIcon name="folder" :size="15" />
+          选择文件夹
+        </button>
+        <span class="foot-note">图片只保存在本机浏览器，不会上传</span>
+      </div>
+
+      <input
+        ref="fileInput"
+        class="file-input"
+        type="file"
+        accept="image/*"
+        multiple
+        :disabled="store.loading"
+        @change="onFiles"
+      />
+      <input
+        v-if="!useDirPicker && !isMobile"
+        ref="folderInput"
+        class="file-input"
+        type="file"
+        webkitdirectory
+        directory
+        multiple
+        @change="onDirectory"
+      />
+
+      <!-- 导入进度 -->
+      <div v-if="importing" class="import-progress">
+        <div class="spread ip-head">
+          <b>正在导入 {{ importing.index }} / {{ importing.total }}</b>
+          <button v-if="!cancelRequested" class="link-btn" @click.stop="cancelImport">停止</button>
+          <span v-else class="muted small">正在停止…</span>
+        </div>
+        <div class="ip-bar"><i :style="{ width: progressPct + '%' }"></i></div>
+        <p class="ip-name">{{ importing.name }}</p>
+        <p class="ip-stats">已导入 {{ importing.imported }} · 重复 {{ importing.duplicated }} · 失败 {{ importing.failed }}</p>
+      </div>
+
+      <!-- 导入结果（仅异常时展开） -->
+      <div v-if="importResult && (importResult.failed || importResult.cancelled)" class="import-result">
+        <div class="spread">
+          <b>{{ summary(importResult) }}</b>
+          <button class="link-btn" @click="importResult = null">关闭</button>
+        </div>
+        <ul v-if="importResult.errors.length">
+          <li v-for="err in importResult.errors.slice(0, 5)" :key="err">{{ err }}</li>
+        </ul>
+        <p v-if="importResult.errors.length > 5" class="muted small">
+          另有 {{ importResult.errors.length - 5 }} 条未显示
+        </p>
+      </div>
+
       <p v-if="pickerStuck" class="warn">
         点击后没有弹出选择文件窗口：当前浏览器 / 桌面版可能缺少相册、媒体权限。桌面版请长按桌面图标 →
         应用信息 → 权限，允许「照片和视频」后重试；也可改用 Chrome / Edge 打开本站导入
         （数据只保存在对应浏览器内）。
       </p>
-      <p class="muted" style="margin-top: 10px">
-        共 {{ store.images.length }} 张图片 · {{ candidates() }} 张待确认配文
-        <button class="trash-link" @click="toggleTrash">
-          {{ showTrash ? '← 返回图片列表' : `回收站（${store.trash.length}）` }}
-        </button>
-      </p>
     </div>
 
-    <div class="grid">
-      <div v-for="img in list" :key="img.id" class="cell" @click="openDetail(img)">
-        <ImageTile :image="img" />
-        <span v-if="showTrash" class="deleted-badge">已删除</span>
+    <!-- 筛选 -->
+    <div class="chips scroll filter-row">
+      <button class="chip" :class="{ on: filter === 'all' }" @click="setFilter('all')">
+        全部 {{ counts.all }}
+      </button>
+      <button class="chip" :class="{ on: filter === 'favorite' }" @click="setFilter('favorite')">
+        收藏 {{ counts.favorite }}
+      </button>
+      <button class="chip" :class="{ on: filter === 'candidate' }" @click="setFilter('candidate')">
+        待配文 {{ counts.candidate }}
+      </button>
+      <button class="chip" :class="{ on: filter === 'trash' }" @click="setFilter('trash')">
+        回收站 {{ counts.trash }}
+      </button>
+    </div>
+
+    <div v-if="visibleImages.length" class="media-grid">
+      <div
+        v-for="img in visibleImages"
+        :key="img.id"
+        class="media-cell"
+        @click="onTileClick(img)"
+      >
+        <ImageTile
+          :image="img"
+          :selectable="selecting && filter !== 'trash'"
+          :selected="selectedSet.has(img.id)"
+        />
       </div>
     </div>
-    <div v-if="!list.length" class="empty muted">
-      {{ showTrash ? '回收站是空的。' : '还没有图片，先导入一些吧。' }}
+    <div v-else class="empty-state">
+      <span class="es-icon"><AppIcon name="image" :size="26" /></span>
+      <h3>{{ filter === 'trash' ? '回收站是空的' : filter === 'all' ? '还没有图片' : '这里还没有内容' }}</h3>
+      <p v-if="filter === 'all'">点击上方「选择图片」，把本地图片导入图库后开始刷图。</p>
+      <p v-else-if="filter === 'trash'">删除的图片会先放进回收站，可随时恢复。</p>
+      <p v-else>换个筛选条件看看，或先去导入一些图片。</p>
+      <button v-if="filter === 'favorite' || filter === 'candidate'" class="btn ghost" @click="setFilter('all')">
+        查看全部
+      </button>
     </div>
 
-    <!-- 图片管理面板 -->
+    <!-- 批量操作栏 -->
+    <Transition name="batchbar">
+      <div v-if="selecting" class="batchbar">
+        <div class="batch-left">
+          <button class="batch-btn" @click="selectAll">
+            <AppIcon name="check" :size="18" />
+            <span>{{ allSelected ? '取消全选' : '全选' }}</span>
+          </button>
+          <span class="batch-count">已选 {{ selectedIds.length }}</span>
+        </div>
+        <div class="batch-right">
+          <button class="batch-btn" :disabled="!selectedIds.length" @click="batchFavorite">
+            <AppIcon name="heart" :size="18" />
+            <span>收藏</span>
+          </button>
+          <button class="batch-btn" :disabled="!selectedIds.length" @click="openBatchTags">
+            <AppIcon name="tag" :size="18" />
+            <span>标签</span>
+          </button>
+          <button class="batch-btn danger" :disabled="!selectedIds.length" @click="batchDelete">
+            <AppIcon name="trash" :size="18" />
+            <span>{{ confirmBatchDelete ? '确认删除' : '删除' }}</span>
+          </button>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 批量标签弹层 -->
+    <div v-if="showBatchTags" class="sheet-mask" @click.self="showBatchTags = false">
+      <div class="sheet">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head">
+          <span class="sheet-title">为 {{ selectedIds.length }} 张图片设置标签</span>
+          <button class="sheet-close" @click="showBatchTags = false"><AppIcon name="close" :size="16" /></button>
+        </div>
+        <div v-if="store.tags.length" class="chips">
+          <button
+            v-for="t in store.tags"
+            :key="t.id"
+            class="chip"
+            :class="{ on: batchTagIds.includes(t.id) }"
+            @click="toggleBatchTag(t.id)"
+          >
+            <span class="dot" :style="{ background: t.color }"></span>
+            {{ t.name }}
+          </button>
+        </div>
+        <div v-else class="empty-state" style="padding: 24px 0">
+          <p>还没有标签，先去「标签」页创建。</p>
+          <button class="btn ghost sm" @click="$router.push('/tags')">去创建</button>
+        </div>
+        <p class="muted small tag-tip">已高亮的标签表示所选图片都拥有，点击可批量添加 / 移除。</p>
+      </div>
+    </div>
+
+    <!-- 单图管理弹层 -->
     <div v-if="active" class="sheet-mask" @click.self="closeDetail">
       <div class="sheet">
+        <div class="sheet-grabber"></div>
         <div class="sheet-head">
           <span class="sheet-title">{{ isTrashActive ? '回收站中的图片' : '图片管理' }}</span>
-          <button class="close" aria-label="关闭" @click="closeDetail">✕</button>
+          <button class="sheet-close" aria-label="关闭" @click="closeDetail">
+            <AppIcon name="close" :size="16" />
+          </button>
         </div>
 
         <img v-if="activeUrl" :src="activeUrl" class="preview" :alt="active.originalName" />
-        <p class="muted meta">
+        <p class="muted small meta">
           {{ active.originalName }} · {{ active.width }}×{{ active.height }} · {{ fmtSize(active.size) }}
         </p>
 
         <template v-if="!isTrashActive">
           <textarea v-model="draft" rows="3" placeholder="写点配文…"></textarea>
-          <div class="row" style="flex-wrap: wrap; margin-top: 8px">
+          <div class="row wrap" style="margin-top: 8px">
             <button class="btn sm" @click="saveCaption">保存配文</button>
             <button class="btn sm ghost" @click="toggleFav">
-              {{ active.isFavorite ? '♥ 已喜欢' : '♡ 喜欢' }}
+              <AppIcon :name="active.isFavorite ? 'heartFill' : 'heart'" :size="15" />
+              {{ active.isFavorite ? '已喜欢' : '喜欢' }}
             </button>
             <span v-if="active.captionStatus === 'candidate'" class="candidate-tip">候选配文待确认</span>
           </div>
 
-          <div class="section-title">标签</div>
-          <div v-if="store.tags.length" class="chips">
-            <button
-              v-for="t in store.tags"
-              :key="t.id"
-              class="chip"
-              :class="{ on: activeTags.includes(t.id) }"
-              @click="toggleTag(t.id)"
-            ># {{ t.name }}</button>
+          <div class="sheet-section">
+            <div class="sheet-label">标签</div>
+            <div v-if="store.tags.length" class="chips">
+              <button
+                v-for="t in store.tags"
+                :key="t.id"
+                class="chip"
+                :class="{ on: activeTags.includes(t.id) }"
+                @click="toggleTag(t.id)"
+              >
+                <span class="dot" :style="{ background: t.color }"></span>
+                {{ t.name }}
+              </button>
+            </div>
+            <p v-else class="muted small">还没有标签，去「标签」页创建。</p>
           </div>
-          <p v-else class="muted meta">还没有标签，去「标签」页创建。</p>
 
           <div v-if="confirmAction === 'trash'" class="confirm-bar">
             <span>确定删除？可在回收站恢复。</span>
             <div class="row">
-              <button class="btn sm" @click="moveToTrash">确定删除</button>
+              <button class="btn sm danger" @click="moveToTrash">确定删除</button>
               <button class="btn sm ghost" @click="confirmAction = ''">取消</button>
             </div>
           </div>
-          <button v-else class="btn danger" style="margin-top: 16px; width: 100%" @click="moveToTrash">
+          <button v-else class="btn danger block" style="margin-top: 18px" @click="moveToTrash">
+            <AppIcon name="trash" :size="16" />
             删除（移入回收站）
           </button>
         </template>
 
         <template v-else>
-          <button class="btn" style="width: 100%" @click="restore">恢复图片</button>
+          <button class="btn block" @click="restore">
+            <AppIcon name="refresh" :size="16" />
+            恢复图片
+          </button>
           <div v-if="confirmAction === 'purge'" class="confirm-bar">
             <span>彻底删除后不可恢复（含原图与缩略图）。</span>
             <div class="row">
@@ -310,7 +642,8 @@ onBeforeUnmount(() => {
               <button class="btn sm ghost" @click="confirmAction = ''">取消</button>
             </div>
           </div>
-          <button v-else class="btn danger" style="margin-top: 8px; width: 100%" @click="purge">
+          <button v-else class="btn danger block" style="margin-top: 8px" @click="purge">
+            <AppIcon name="trash" :size="16" />
             彻底删除（不可恢复）
           </button>
         </template>
@@ -320,48 +653,154 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.page { height: 100%; overflow-y: auto; padding: 16px; }
-.card { background: #16161a; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; padding: 16px; margin-bottom: 16px; }
-h2 { margin: 0 0 6px; font-size: 18px; }
-.pick-btn { position: relative; overflow: hidden; display: inline-flex; align-items: center; }
-.pick-btn.disabled { opacity: .5; pointer-events: none; }
-.pick-btn input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.file-input { position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; border: 0; opacity: 0; pointer-events: none; }
-.warn {
-  margin: 10px 0 0; font-size: 12px; line-height: 1.6; color: #ffcf7a;
-  background: rgba(255, 176, 32, .1); border: 1px solid rgba(255, 176, 32, .35);
-  border-radius: 10px; padding: 8px 10px;
-}
-.trash-link { background: none; border: none; color: #9ad; font-size: 12px; padding: 0; margin-left: 8px; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
-.cell { position: relative; cursor: pointer; }
-.deleted-badge {
-  position: absolute; top: 6px; left: 6px; font-size: 10px; color: #ffb3c1;
-  background: rgba(0,0,0,.72); padding: 2px 6px; border-radius: 6px;
-}
-.empty { text-align: center; padding: 40px 0; }
+.page { padding-bottom: 96px; }
 
-.sheet-mask { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.7); display: flex; align-items: flex-end; justify-content: center; }
-.sheet {
-  width: 100%; max-width: 560px; max-height: 88vh; overflow-y: auto;
-  background: #16161a; border-radius: 16px 16px 0 0;
-  padding: 16px 16px calc(20px + env(safe-area-inset-bottom));
+/* 导入区 */
+.import-card {
+  position: relative;
+  padding: 12px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+  border-style: dashed;
+  border-color: var(--line-strong);
 }
-.sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.sheet-title { font-weight: 600; }
-.close { background: rgba(255,255,255,.1); border: none; border-radius: 50%; width: 30px; height: 30px; color: #fff; }
-.preview { width: 100%; max-height: 42vh; object-fit: contain; background: #0b0b0d; border-radius: 10px; display: block; }
-.meta { font-size: 12px; margin: 10px 0; }
-.section-title { margin: 14px 0 8px; font-size: 13px; color: #bbb; }
+.import-card.dragging {
+  border-color: rgba(255, 45, 85, 0.65);
+  background: rgba(255, 45, 85, 0.06);
+}
+.import-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 6px 10px;
+  cursor: pointer;
+  border-radius: 12px;
+}
+.import-main:focus-visible { outline: 2px solid rgba(255, 45, 85, 0.6); outline-offset: 2px; }
+.import-icon {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.import-text { flex: 1; min-width: 0; }
+.import-text h3 { margin: 0 0 3px; font-size: 15.5px; }
+.import-text p { margin: 0; font-size: 12px; color: var(--text-3); line-height: 1.5; }
+.import-main .btn { flex: none; }
+.import-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 6px 2px;
+  border-top: 1px dashed var(--line);
+  margin-top: 2px;
+}
+.foot-note { font-size: 11.5px; color: var(--text-3); }
+.file-input { position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; border: 0; opacity: 0; pointer-events: none; }
+
+.import-progress {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.ip-head { font-size: 12.5px; }
+.ip-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+  margin: 9px 0 7px;
+}
+.ip-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.2s ease;
+}
+.ip-name { margin: 0 0 3px; font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ip-stats { margin: 0; font-size: 11.5px; color: var(--text-3); }
+
+.import-result {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 176, 32, 0.08);
+  border: 1px solid rgba(255, 176, 32, 0.28);
+  font-size: 12.5px;
+}
+.import-result ul { margin: 8px 0 0; padding-left: 16px; color: var(--text-2); }
+.import-result li { margin-bottom: 3px; word-break: break-all; }
+
+.warn {
+  margin: 10px 0 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #ffcf7a;
+  background: rgba(255, 176, 32, 0.1);
+  border: 1px solid rgba(255, 176, 32, 0.35);
+}
+
+/* 筛选 */
+.filter-row { margin: 2px 0 12px; }
+.small { font-size: 12px; }
+
+/* 批量栏 */
+.batchbar {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 10px);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 16px;
+  background: rgba(24, 24, 30, 0.97);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-lg);
+}
+.batch-left, .batch-right { display: flex; align-items: center; gap: 4px; }
+.batch-count { font-size: 12px; color: var(--text-3); margin-left: 4px; }
+.batch-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 48px;
+  padding: 6px 6px 4px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10.5px;
+}
+.batch-btn:active { background: var(--surface-3); }
+.batch-btn.danger { color: #ff879b; }
+.batch-btn:disabled { opacity: 0.4; }
+.batchbar-enter-active, .batchbar-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
+.batchbar-enter-from, .batchbar-leave-to { opacity: 0; transform: translateY(12px); }
+
+/* 弹层内容 */
+.preview { width: 100%; max-height: 42vh; object-fit: contain; background: #000; border-radius: 12px; display: block; }
+.meta { margin: 10px 0; }
 .candidate-tip { font-size: 11px; color: #ff9aab; }
-.confirm-bar {
-  margin-top: 12px; padding: 10px 12px; border-radius: 10px;
-  background: rgba(255,59,92,.1); border: 1px solid rgba(255,59,92,.35);
-  display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: #ffc2cc;
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.tag-tip { margin: 10px 0 0; }
+
+/* 窄屏：导入卡片整体可点，隐藏重复的主按钮，避免挤压文案 */
+@media (max-width: 480px) {
+  .import-main .btn { display: none; }
+  .import-main { padding-right: 2px; }
 }
-.sheet textarea {
-  width: 100%; background: #1e1e24; border: 1px solid rgba(255,255,255,.1);
-  border-radius: 10px; color: #fff; padding: 10px 12px; resize: vertical; font: inherit;
-}
-.btn.danger { background: #2a161a; color: #ff7288; border: 1px solid rgba(255,59,92,.45); }
 </style>

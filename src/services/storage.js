@@ -90,3 +90,25 @@ export async function storageUsage() {
   const { usage = 0, quota = 0 } = await navigator.storage.estimate()
   return { usage, quota }
 }
+
+/** 是否已获得持久化存储（Chrome 下可显著降低数据被自动清理的概率） */
+export async function storagePersisted() {
+  if (!navigator.storage?.persisted) return false
+  try {
+    return await navigator.storage.persisted()
+  } catch {
+    return false
+  }
+}
+
+/** 申请持久化存储；Chrome 会依据站点使用情况静默授予或拒绝 */
+export async function requestPersistentStorage() {
+  if (!navigator.storage?.persist) return { supported: false, persisted: false }
+  try {
+    if (await storagePersisted()) return { supported: true, persisted: true }
+    const persisted = await navigator.storage.persist()
+    return { supported: true, persisted }
+  } catch {
+    return { supported: true, persisted: false }
+  }
+}
