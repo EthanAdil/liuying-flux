@@ -51,11 +51,25 @@ function jumpTo(index) {
 
 // 切图后把当前缩略图滚动到预览条中央
 watch(cursor, async () => {
+  infoExpanded.value = false
   await nextTick()
   const strip = thumbStrip.value
   const el = strip?.querySelector('.thumb.on')
   if (!strip || !el) return
   strip.scrollTo({ left: el.offsetLeft - strip.clientWidth / 2 + el.clientWidth / 2, behavior: 'smooth' })
+})
+
+// 配文/标签面板：常规文档流展示，展开只改变面板自身高度
+const infoExpanded = ref(false)
+const canExpandInfo = computed(() => {
+  const c = current.value
+  if (!c) return false
+  return (c.caption || '').length > 50 || (c.tags || []).length > 4
+})
+const visibleTags = computed(() => {
+  const c = current.value
+  if (!c) return []
+  return infoExpanded.value ? c.tags || [] : (c.tags || []).slice(0, 4)
 })
 
 // ---------- 瀑布流无限滚动 ----------
@@ -186,12 +200,6 @@ function onKey(e) {
 let wheelLock = 0
 function onWheel(e) {
   if (view.value !== 'full' || showFilter.value || lightbox.value) return
-  // 在缩略图条上滚动时横向移动预览条，不切图
-  const strip = thumbStrip.value
-  if (strip && e.target instanceof Element && e.target.closest('.thumbs')) {
-    strip.scrollLeft += e.deltaY + e.deltaX
-    return
-  }
   const now = Date.now()
   if (now - wheelLock < 450 || Math.abs(e.deltaY) < 12) return
   wheelLock = now
@@ -288,50 +296,63 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       <div v-else-if="!loading" class="empty-inline">没有匹配的图片</div>
     </div>
 
-    <!-- 全屏单图视图：上下滑动切换到底换一批 -->
-    <div
-      v-show="view === 'full'"
-      class="gfeed"
-      @wheel.prevent="onWheel"
-      @touchstart.passive="onTouchStart"
-      @touchend.passive="onTouchEnd"
-    >
+    <!-- 全屏单图视图：图片舞台与信息面板上下分区，互不遮挡 -->
+    <div v-show="view === 'full'" class="gfeed">
       <template v-if="current">
-        <img
-          :key="current.id"
-          :src="current.imageUrl"
-          :alt="current.caption || current.tags.join(' ')"
-          referrerpolicy="no-referrer"
-          class="photo"
-        />
-        <div class="gradient"></div>
-        <div class="progress">{{ position }} / {{ total }}</div>
-        <div class="info">
-          <p class="cap">{{ current.caption || '（无配文）' }}</p>
-          <p class="muted-small">
-            @{{ current.author || '匿名' }} · {{ current.width }}×{{ current.height }}
-            <span v-if="current.likes"> · ♥ {{ current.likes }}</span>
-          </p>
-          <div class="chips">
-            <span v-for="t in (current.tags || []).slice(0, 4)" :key="t" class="chip">#{{ t }}</span>
+        <div
+          class="gstage"
+          @wheel.prevent="onWheel"
+          @touchstart.passive="onTouchStart"
+          @touchend.passive="onTouchEnd"
+        >
+          <img
+            :key="current.id"
+            :src="current.imageUrl"
+            :alt="current.caption || (current.tags || []).join(' ')"
+            referrerpolicy="no-referrer"
+            class="photo"
+          />
+        </div>
+
+        <div class="ginfo">
+          <div class="ginfo-top">
+            <span class="pos">{{ position }} / {{ total }}</span>
+            <span class="author">@{{ current.author || '匿名' }}</span>
+            <div class="gnav">
+              <button class="icon-btn" :disabled="cursor <= 0" aria-label="上一张" @click="goBack">
+                <AppIcon name="arrowUp" :size="16" />
+              </button>
+              <button class="icon-btn" aria-label="下一张" @click="advance">
+                <AppIcon name="chevronDown" :size="16" />
+              </button>
+            </div>
           </div>
-          <div class="row">
-            <button class="btn sm ghost" @click="lightbox = current">
-              <AppIcon name="eye" :size="14" />
-              看大图
+
+          <p class="cap" :class="{ clamped: !infoExpanded && canExpandInfo }">
+            {{ current.caption || '（无配文）' }}
+          </p>
+
+          <div v-if="visibleTags.length" class="chips">
+            <span v-for="t in visibleTags" :key="t" class="chip">#{{ t }}</span>
+          </div>
+
+          <div class="ginfo-foot">
+            <button v-if="canExpandInfo" class="link" @click="infoExpanded = !infoExpanded">
+              {{ infoExpanded ? '收起' : '展开全部' }}
             </button>
-            <button class="btn sm ghost" @click="openSource(current)">
-              <AppIcon name="external" :size="14" />
-              查看来源
-            </button>
+            <span class="dims">{{ current.width }}×{{ current.height }}</span>
+            <div class="row">
+              <button class="btn xs ghost" @click="lightbox = current">
+                <AppIcon name="eye" :size="13" />
+                看大图
+              </button>
+              <button class="btn xs ghost" @click="openSource(current)">
+                <AppIcon name="external" :size="13" />
+                查看来源
+              </button>
+            </div>
           </div>
         </div>
-        <button class="nav next" @click="advance" aria-label="下一张">
-          <AppIcon name="chevronDown" :size="20" />
-        </button>
-        <button class="nav prev" @click="goBack" aria-label="上一张">
-          <AppIcon name="arrowUp" :size="20" />
-        </button>
 
         <!-- 缩略图预览条：前后各 10 张，点击直接跳转 -->
         <div ref="thumbStrip" class="thumbs" @touchstart.stop @touchend.stop>
@@ -448,42 +469,58 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .tag { font-size: 10px; color: #ff8299; }
 .loader, .empty-inline { text-align: center; color: var(--text-3); font-size: 12px; padding: 18px 0; }
 
-.gfeed { position: relative; flex: 1; min-height: 0; background: #000; overflow: hidden; user-select: none; touch-action: manipulation; }
-.photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.gradient { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(0,0,0,.55) 0%, transparent 20%, transparent 58%, rgba(0,0,0,.85) 100%); }
-.progress {
-  position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); right: 16px; z-index: 3;
-  padding: 4px 10px; border-radius: 999px; font-size: 12px; color: #ddd;
-  background: rgba(20,20,26,.55); border: 1px solid rgba(255,255,255,.1); backdrop-filter: blur(10px);
+.gfeed { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #000; user-select: none; }
+.gstage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #000; touch-action: manipulation; }
+.gstage .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+
+/* 信息面板：位于图片下方，独立占位，不覆盖图片 */
+.ginfo {
+  flex: none;
+  max-height: 36%;
+  overflow-y: auto;
+  padding: 10px 14px 12px;
+  background: var(--bg-page);
+  border-top: 1px solid var(--line);
+  -webkit-overflow-scrolling: touch;
 }
-.info {
-  position: absolute; left: 12px; right: 78px; bottom: 98px; z-index: 3;
-  padding: 12px 14px; border-radius: 16px; color: #fff;
-  background: rgba(16,16,21,.5); border: 1px solid rgba(255,255,255,.09);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+.ginfo-top { display: flex; align-items: center; gap: 10px; }
+.pos { flex: none; font-size: 12px; color: var(--text-3); letter-spacing: 0.3px; }
+.author {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.info .cap { font-size: 14px; line-height: 1.55; color: #f5f5f7; white-space: normal; margin-bottom: 4px; }
-.muted-small { color: rgba(255,255,255,.6); font-size: 11.5px; margin: 0 0 8px; }
-.chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-.chip { font-size: 11px; color: #ffb3c2; background: rgba(255,255,255,.1); padding: 3px 8px; border-radius: 999px; border: none; }
-button.chip { cursor: pointer; }
-button.chip.on { background: var(--accent); color: #fff; }
-.row { display: flex; gap: 8px; flex-wrap: wrap; }
-.nav {
-  position: absolute; right: 16px; z-index: 4; width: 44px; height: 44px;
-  display: grid; place-items: center; border-radius: 50%;
-  border: 1px solid rgba(255,255,255,.14); background: rgba(20,20,26,.55);
-  color: #fff; cursor: pointer; backdrop-filter: blur(12px);
+.gnav { flex: none; display: flex; gap: 6px; }
+.gnav .icon-btn { width: 32px; height: 32px; border-radius: 9px; }
+.ginfo .cap {
+  margin: 8px 0 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
-.nav:active { background: rgba(40,40,50,.8); }
-.nav.next { bottom: 104px; }
-.nav.prev { bottom: 156px; }
+.ginfo .cap.clamped { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ginfo .chips { margin-top: 8px; margin-bottom: 0; }
+.ginfo-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.dims { font-size: 11px; color: var(--text-3); margin-right: auto; }
+.link { border: none; background: none; padding: 0; color: var(--text-3); font-size: 12px; }
+
 .thumbs {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 5;
-  display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden;
-  padding: 24px 12px calc(10px + var(--safe-bottom));
-  background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.75) 34%, rgba(0,0,0,.92) 100%);
-  -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  flex: none;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 8px 12px calc(8px + var(--safe-bottom));
+  background: #0b0b0d;
+  border-top: 1px solid var(--line);
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
 }
 .thumbs::-webkit-scrollbar { display: none; }
 .thumb {
@@ -493,7 +530,7 @@ button.chip.on { background: var(--accent); color: #fff; }
 }
 .thumb.on { border-color: var(--accent); opacity: 1; transform: translateY(-1px); }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: #fff; padding: 24px; text-align: center; }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: #fff; padding: 24px; text-align: center; }
 .empty .es-icon {
   width: 58px; height: 58px; display: grid; place-items: center; border-radius: 20px;
   background: var(--surface-2); border: 1px solid var(--line); color: var(--text-3);
