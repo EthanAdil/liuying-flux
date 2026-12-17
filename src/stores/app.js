@@ -4,9 +4,11 @@ import { db } from '@/services/db'
 import { importFiles } from '@/services/importer'
 import { buildFeed, ShuffleBag } from '@/services/recommender'
 import { rebuildIndex, search, updateIndex } from '@/services/search'
+import { deleteFile } from '@/services/storage'
 
 export const useAppStore = defineStore('app', () => {
   const images = ref([])
+  const trash = ref([])
   const tags = ref([])
   const feed = ref([])
   const feedMode = ref('random')
@@ -25,6 +27,13 @@ export const useAppStore = defineStore('app', () => {
     images.value = (await db.allImages())
       .filter((i) => !i.isDeleted)
       .sort((a, b) => b.importedAt - a.importedAt)
+  }
+
+  /** 回收站：软删除的图片，按删除时间倒序 */
+  async function loadTrash() {
+    trash.value = (await db.allImages())
+      .filter((i) => i.isDeleted)
+      .sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0))
   }
 
   async function loadTags() {
@@ -66,9 +75,33 @@ export const useAppStore = defineStore('app', () => {
     const img = await db.getImage(id)
     if (!img) return
     img.isDeleted = 1
+    img.deletedAt = Date.now()
     await db.putImage(img)
     await updateIndex(img)
-    await loadImages()
+    await Promise.all([loadImages(), loadTrash()])
+  }
+
+  async function restoreImage(id) {
+    const img = await db.getImage(id)
+    if (!img) return
+    img.isDeleted = 0
+    delete img.deletedAt
+    await db.putImage(img)
+    await updateIndex(img)
+    await Promise.all([loadImages(), loadTrash()])
+  }
+
+  /** 彻底删除：移除元数据、标签关联、浏览事件与 OPFS 中的原图/缩略图 */
+  async function purgeImage(id) {
+    const img = await db.getImage(id)
+    if (!img) return
+    for (const path of [img.fileHandle, img.thumbSmall, img.thumbMedium]) {
+      if (path) await deleteFile(path)
+    }
+    await db.deleteImage(id)
+    await db.deleteImageRelations(id)
+    await updateIndex({ ...img, isDeleted: 1 })
+    await Promise.all([loadImages(), loadTrash()])
   }
 
   async function createTag(name, color = '#ff3b5c', category = '') {
@@ -147,9 +180,9 @@ export const useAppStore = defineStore('app', () => {
   }
 
   return {
-    images, tags, feed, feedMode, loading, initialized, pendingFeed,
-    initialize, loadImages, loadTags, importPicked, confirmCaption,
-    toggleFavorite, softDelete, createTag, updateTag, deleteTag,
+    images, trash, tags, feed, feedMode, loading, initialized, pendingFeed,
+    initialize, loadImages, loadTrash, loadTags, importPicked, confirmCaption,
+    toggleFavorite, softDelete, restoreImage, purgeImage, createTag, updateTag, deleteTag,
     setImageTags, tagsForImage, searchImages, recordEvent, resetFeed, nextImage,
     startFeedFrom, consumePendingFeed,
   }

@@ -48,6 +48,16 @@ export const db = {
   async deleteImage(id) {
     await (await getDB()).delete('images', id)
   },
+  /** 彻底删除图片时清理关联：标签关联与浏览事件一并移除，避免孤儿数据 */
+  async deleteImageRelations(imageId) {
+    const d = await getDB()
+    const tx = d.transaction(['imageTags', 'events'], 'readwrite')
+    const relKeys = await tx.objectStore('imageTags').index('imageId').getAllKeys(imageId)
+    for (const key of relKeys) await tx.objectStore('imageTags').delete(key)
+    const evKeys = await tx.objectStore('events').index('imageId').getAllKeys(imageId)
+    for (const key of evKeys) await tx.objectStore('events').delete(key)
+    await tx.done
+  },
 
   async allTags() {
     return (await getDB()).getAll('tags')

@@ -83,6 +83,10 @@ onMounted(refresh)
       <h2>关于</h2>
       <p class="muted">流影 Flux — 个人自用的类抖音图片刷览系统。纯前端，图片不上传。</p>
       <p class="muted">手机浏览器可将本站「添加到主屏幕」像 App 一样使用。</p>
+      <p class="muted">
+        若桌面版（PWA）点击「选择图片」没有弹出选择器：请长按桌面图标 → 应用信息 → 权限，
+        允许「照片和视频」后重试；或改用 Chrome / Edge 打开本站导入（数据只保存在对应浏览器内）。
+      </p>
     </div>
   </div>
 </template>

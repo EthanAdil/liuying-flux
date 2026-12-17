@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useToast } from '@/composables/useToast'
 import { BASE_URL } from '@/config'
 
@@ -26,6 +26,36 @@ const cursor = ref(-1)
 const current = computed(() => data.value.photos.find((p) => p.id === queue.value[cursor.value]) ?? null)
 const position = computed(() => cursor.value + 1)
 const total = computed(() => queue.value.length)
+
+// ---------- 缩略图预览条：当前位置前后各 10 张 ----------
+const THUMB_SPAN = 10
+const thumbStrip = ref(null)
+const photoMap = computed(() => new Map(data.value.photos.map((p) => [p.id, p])))
+const thumbs = computed(() => {
+  if (cursor.value < 0) return []
+  const start = Math.max(0, cursor.value - THUMB_SPAN)
+  const end = Math.min(queue.value.length, cursor.value + THUMB_SPAN + 1)
+  const out = []
+  for (let i = start; i < end; i++) {
+    const photo = photoMap.value.get(queue.value[i])
+    if (photo) out.push({ index: i, photo })
+  }
+  return out
+})
+
+function jumpTo(index) {
+  if (index === cursor.value) return
+  cursor.value = index
+}
+
+// 切图后把当前缩略图滚动到预览条中央
+watch(cursor, async () => {
+  await nextTick()
+  const strip = thumbStrip.value
+  const el = strip?.querySelector('.thumb.on')
+  if (!strip || !el) return
+  strip.scrollTo({ left: el.offsetLeft - strip.clientWidth / 2 + el.clientWidth / 2, behavior: 'smooth' })
+})
 
 // ---------- 瀑布流无限滚动 ----------
 const PAGE = 20
@@ -155,6 +185,12 @@ function onKey(e) {
 let wheelLock = 0
 function onWheel(e) {
   if (view.value !== 'full' || showFilter.value || lightbox.value) return
+  // 在缩略图条上滚动时横向移动预览条，不切图
+  const strip = thumbStrip.value
+  if (strip && e.target instanceof Element && e.target.closest('.thumbs')) {
+    strip.scrollLeft += e.deltaY + e.deltaX
+    return
+  }
   const now = Date.now()
   if (now - wheelLock < 450 || Math.abs(e.deltaY) < 12) return
   wheelLock = now
@@ -270,6 +306,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
         <button class="nav next" @click="advance" aria-label="下一张">↓</button>
         <button class="nav prev" @click="goBack" aria-label="上一张">↑</button>
+
+        <!-- 缩略图预览条：前后各 10 张，点击直接跳转 -->
+        <div ref="thumbStrip" class="thumbs" @touchstart.stop @touchend.stop>
+          <button
+            v-for="t in thumbs"
+            :key="t.index"
+            class="thumb"
+            :class="{ on: t.index === cursor }"
+            :aria-label="`第 ${t.index + 1} 张`"
+            @click.stop="jumpTo(t.index)"
+          >
+            <img
+              :src="t.photo.imageUrl"
+              :alt="t.photo.caption || ''"
+              referrerpolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
+            />
+          </button>
+        </div>
       </template>
       <div v-else-if="!loading" class="empty">
         <div class="empty-logo">流影 Flux</div>
@@ -343,7 +399,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .gradient { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(0,0,0,.5) 0%, transparent 20%, transparent 58%, rgba(0,0,0,.82) 100%); }
 .progress { position: absolute; top: 14px; right: 16px; color: #ddd; font-size: 13px; z-index: 3; }
-.info { position: absolute; left: 16px; right: 76px; bottom: 24px; color: #fff; z-index: 3; }
+.info { position: absolute; left: 16px; right: 76px; bottom: 100px; color: #fff; z-index: 3; }
 .muted-small { color: #aaa; font-size: 12px; margin: 0 0 8px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .chip { font-size: 11px; color: #ff9aab; background: rgba(255,255,255,.08); padding: 4px 9px; border-radius: 999px; border: none; }
@@ -353,8 +409,23 @@ button.chip.on { background: #ff3b5c; color: #fff; }
 .btn { background: #ff3b5c; color: #fff; border: none; border-radius: 10px; padding: 9px 14px; font-size: 13px; cursor: pointer; }
 .btn.ghost { background: rgba(255,255,255,.14); }
 .nav { position: absolute; right: 16px; z-index: 4; width: 44px; height: 44px; border-radius: 50%; border: none; background: rgba(255,255,255,.14); backdrop-filter: blur(6px); font-size: 20px; color: #fff; cursor: pointer; }
-.nav.next { bottom: 26px; }
-.nav.prev { bottom: 80px; }
+.nav.next { bottom: 106px; }
+.nav.prev { bottom: 160px; }
+.thumbs {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 5;
+  display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden;
+  padding: 24px 12px calc(10px + env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.75) 34%, rgba(0,0,0,.92) 100%);
+  -webkit-overflow-scrolling: touch; scrollbar-width: none;
+}
+.thumbs::-webkit-scrollbar { display: none; }
+.thumb {
+  flex: none; width: 44px; height: 56px; padding: 0; border: 2px solid transparent;
+  border-radius: 6px; overflow: hidden; background: #222; opacity: .7;
+  transition: opacity .15s ease, border-color .15s ease;
+}
+.thumb.on { border-color: #ff3b5c; opacity: 1; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #fff; }
 .empty-logo { font-size: 34px; font-weight: 800; letter-spacing: 2px; }
 
