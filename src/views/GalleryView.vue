@@ -59,17 +59,12 @@ watch(cursor, async () => {
   strip.scrollTo({ left: el.offsetLeft - strip.clientWidth / 2 + el.clientWidth / 2, behavior: 'smooth' })
 })
 
-// 配文/标签面板：常规文档流展示，展开只改变面板自身高度
+// 配文/标签面板：默认单行，展开只增加面板自身高度
 const infoExpanded = ref(false)
 const canExpandInfo = computed(() => {
   const c = current.value
   if (!c) return false
-  return (c.caption || '').length > 50 || (c.tags || []).length > 4
-})
-const visibleTags = computed(() => {
-  const c = current.value
-  if (!c) return []
-  return infoExpanded.value ? c.tags || [] : (c.tags || []).slice(0, 4)
+  return (c.caption || '').length > 24 || (c.tags || []).length > 0
 })
 
 // ---------- 瀑布流无限滚动 ----------
@@ -306,6 +301,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @touchend.passive="onTouchEnd"
         >
           <img
+            class="blur-bg"
+            :key="'bg-' + current.id"
+            :src="current.imageUrl"
+            referrerpolicy="no-referrer"
+            aria-hidden="true"
+          />
+          <img
             :key="current.id"
             :src="current.imageUrl"
             :alt="current.caption || (current.tags || []).join(' ')"
@@ -319,37 +321,38 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             <span class="pos">{{ position }} / {{ total }}</span>
             <span class="author">@{{ current.author || '匿名' }}</span>
             <div class="gnav">
-              <button class="icon-btn" :disabled="cursor <= 0" aria-label="上一张" @click="goBack">
-                <AppIcon name="arrowUp" :size="16" />
+              <button class="icon-btn" title="看大图" aria-label="看大图" @click="lightbox = current">
+                <AppIcon name="eye" :size="15" />
               </button>
-              <button class="icon-btn" aria-label="下一张" @click="advance">
-                <AppIcon name="chevronDown" :size="16" />
+              <button class="icon-btn" title="查看来源" aria-label="查看来源" @click="openSource(current)">
+                <AppIcon name="external" :size="15" />
+              </button>
+              <button class="icon-btn" :disabled="cursor <= 0" title="上一张" aria-label="上一张" @click="goBack">
+                <AppIcon name="arrowUp" :size="15" />
+              </button>
+              <button class="icon-btn" title="下一张" aria-label="下一张" @click="advance">
+                <AppIcon name="chevronDown" :size="15" />
               </button>
             </div>
           </div>
 
-          <p class="cap" :class="{ clamped: !infoExpanded && canExpandInfo }">
-            {{ current.caption || '（无配文）' }}
-          </p>
-
-          <div v-if="visibleTags.length" class="chips">
-            <span v-for="t in visibleTags" :key="t" class="chip">#{{ t }}</span>
+          <div class="ginfo-cap" @click="canExpandInfo && (infoExpanded = !infoExpanded)">
+            <p class="cap" :class="{ clamped: !infoExpanded }">
+              {{ current.caption || '（无配文）' }}
+            </p>
+            <span v-if="canExpandInfo" class="expand">
+              {{ infoExpanded ? '收起' : '展开' }}
+              <AppIcon :name="infoExpanded ? 'arrowUp' : 'chevronDown'" :size="12" />
+            </span>
           </div>
 
-          <div class="ginfo-foot">
-            <button v-if="canExpandInfo" class="link" @click="infoExpanded = !infoExpanded">
-              {{ infoExpanded ? '收起' : '展开全部' }}
-            </button>
-            <span class="dims">{{ current.width }}×{{ current.height }}</span>
-            <div class="row">
-              <button class="btn xs ghost" @click="lightbox = current">
-                <AppIcon name="eye" :size="13" />
-                看大图
-              </button>
-              <button class="btn xs ghost" @click="openSource(current)">
-                <AppIcon name="external" :size="13" />
-                查看来源
-              </button>
+          <div v-if="infoExpanded" class="ginfo-more">
+            <div v-if="(current.tags || []).length" class="chips">
+              <span v-for="t in current.tags" :key="t" class="chip">#{{ t }}</span>
+            </div>
+            <div class="dims">
+              {{ current.width }}×{{ current.height }}
+              <span v-if="current.likes"> · ♥ {{ current.likes }}</span>
             </div>
           </div>
         </div>
@@ -414,12 +417,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </div>
     </transition>
 
-    <!-- 灯箱（两视图共用） -->
+    <!-- 灯箱（两视图共用）：同一张图的虚化层铺底，主图完整展示 -->
     <div v-if="lightbox" class="lightbox" @click.self="lightbox = null">
+      <img
+        class="lb-blur"
+        :src="lightbox.imageUrl"
+        referrerpolicy="no-referrer"
+        aria-hidden="true"
+      />
       <button class="close" aria-label="关闭" @click="lightbox = null">
         <AppIcon name="close" :size="18" />
       </button>
-      <img :src="lightbox.imageUrl" referrerpolicy="no-referrer" />
+      <img class="lb-photo" :src="lightbox.imageUrl" referrerpolicy="no-referrer" />
       <div class="lb-meta">
         <p>{{ lightbox.caption || '（无配文）' }}</p>
         <p class="muted">@{{ lightbox.author || '匿名' }} · {{ lightbox.width }}×{{ lightbox.height }}</p>
@@ -471,7 +480,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 .gfeed { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #000; user-select: none; }
 .gstage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #000; touch-action: manipulation; }
-.gstage .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+/* 同一张图生成的虚化层铺满舞台，主图按 contain 完整展示 */
+.blur-bg {
+  position: absolute;
+  inset: -24px;
+  width: calc(100% + 48px);
+  height: calc(100% + 48px);
+  object-fit: cover;
+  filter: blur(28px) brightness(0.42) saturate(1.15);
+  transform: scale(1.04);
+  opacity: 0.9;
+  pointer-events: none;
+}
+.gstage .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1; }
 
 /* 信息面板：位于图片下方，独立占位，不覆盖图片 */
 .ginfo {
@@ -494,20 +515,37 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.gnav { flex: none; display: flex; gap: 6px; }
-.gnav .icon-btn { width: 32px; height: 32px; border-radius: 9px; }
+.gnav { flex: none; display: flex; gap: 4px; }
+.gnav .icon-btn { width: 30px; height: 30px; border-radius: 8px; }
+.ginfo-cap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  cursor: pointer;
+}
 .ginfo .cap {
-  margin: 8px 0 0;
-  font-size: 13.5px;
-  line-height: 1.6;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
   color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;
 }
-.ginfo .cap.clamped { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.ginfo .chips { margin-top: 8px; margin-bottom: 0; }
-.ginfo-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
-.dims { font-size: 11px; color: var(--text-3); margin-right: auto; }
+.ginfo .cap.clamped { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.expand {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.ginfo-more { margin-top: 8px; }
+.ginfo-more .chips { margin: 0 0 6px; }
+.dims { font-size: 11px; color: var(--text-3); }
 .link { border: none; background: none; padding: 0; color: var(--text-3); font-size: 12px; }
 
 .thumbs {
@@ -545,17 +583,35 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .filter-panel .search-box { margin: 12px 0; }
 .filter-panel .btn.block { margin-top: 14px; }
 .lightbox {
-  position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.96);
+  position: fixed; inset: 0; z-index: 50; background: #000;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   padding: 20px; overflow-y: auto;
 }
-.lightbox img { max-width: 100%; max-height: 68vh; object-fit: contain; border-radius: 8px; }
+.lb-blur {
+  position: fixed;
+  inset: -30px;
+  width: calc(100% + 60px);
+  height: calc(100% + 60px);
+  object-fit: cover;
+  filter: blur(32px) brightness(0.38) saturate(1.2);
+  opacity: 0.9;
+  pointer-events: none;
+  z-index: 0;
+}
+.lb-photo {
+  position: relative;
+  z-index: 1;
+  max-width: 100%;
+  max-height: 68vh;
+  object-fit: contain;
+  border-radius: 8px;
+}
 .close {
-  position: absolute; top: calc(16px + env(safe-area-inset-top, 0px)); right: 16px;
+  position: absolute; top: calc(16px + env(safe-area-inset-top, 0px)); right: 16px; z-index: 2;
   width: 38px; height: 38px; display: grid; place-items: center;
   background: rgba(255,255,255,.14); border: none; border-radius: 50%; color: #fff;
 }
-.lb-meta { color: #fff; margin-top: 14px; text-align: center; max-width: 520px; }
+.lb-meta { position: relative; z-index: 1; color: #fff; margin-top: 14px; text-align: center; max-width: 520px; }
 .lb-meta .chips { justify-content: center; margin-top: 8px; }
 .slide-enter-active, .slide-leave-active { transition: transform .2s ease, opacity .2s ease; }
 .slide-enter-from, .slide-leave-to { transform: translateY(100%); opacity: 0; }

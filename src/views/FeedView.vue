@@ -4,8 +4,10 @@ import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { useImageUrl } from '@/composables/useImageUrl'
 import CaptionOverlay from '@/components/CaptionOverlay.vue'
+import ImageDetailSheet from '@/components/ImageDetailSheet.vue'
 import PreloadImage from '@/components/PreloadImage.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import { useCriticalTask } from '@/composables/useCriticalTask'
 
 const store = useAppStore()
 const { show } = useToast()
@@ -26,14 +28,19 @@ const position = computed(() => store.feed.indexOf(activeId.value ?? -1) + 1)
 const feedModeLabel = computed(() => (store.feedMode === 'personal' ? '个性推荐' : '随机刷图'))
 const enteredAt = ref(Date.now())
 
-// 信息面板与图片分区（上下排布，绝不覆盖图片）：单击图片可收起/展开信息面板，双击喜欢
-const panelVisible = ref(true)
+// 图片全屏展示，文字与操作以轻量浮层贴在边缘；单击切换显隐，双击喜欢
+const chromeVisible = ref(true)
+const sheetOpen = ref(false)
+const sheetEdit = ref(false)
+const sheetFocus = ref('')
+// 详情弹层打开时阻止自动刷新，避免丢失正在编辑的配文
+useCriticalTask('editing', () => sheetOpen.value)
 let tapTimer = 0
 const bursts = ref([])
 let burstSeq = 0
 
 // 首次进入的手势引导
-const HINT_KEY = 'flux.feed.hint.v1'
+const HINT_KEY = 'flux.feed.hint.v2'
 const hintVisible = ref(false)
 let hintTimer = 0
 
@@ -66,8 +73,21 @@ function dismissHint() {
   localStorage.setItem(HINT_KEY, '1')
 }
 
+function openSheet(edit = false, focus = '') {
+  sheetEdit.value = edit
+  sheetFocus.value = focus
+  sheetOpen.value = true
+}
+
+function closeSheet() {
+  sheetOpen.value = false
+  sheetEdit.value = false
+  sheetFocus.value = ''
+}
+
 async function advance() {
   dismissHint()
+  closeSheet()
   if (activeId.value != null) {
     const dwell = Date.now() - enteredAt.value
     await store.recordEvent({
@@ -91,30 +111,38 @@ async function advance() {
     activeId.value = next
   }
   enteredAt.value = Date.now()
-  panelVisible.value = true
+  chromeVisible.value = true
   await loadTags()
 }
 
 async function goBack() {
   dismissHint()
+  closeSheet()
   const idx = store.feed.indexOf(activeId.value ?? -1)
   if (idx > 0) {
     activeId.value = store.feed[idx - 1]
     enteredAt.value = Date.now()
-    panelVisible.value = true
+    chromeVisible.value = true
     await loadTags()
   }
 }
 
 async function onKey(e) {
+  if (e.key === 'Escape' && sheetOpen.value) {
+    closeSheet()
+    return
+  }
   const tag = e.target?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return
+  if (sheetOpen.value) return
   if (e.key === 'ArrowDown' || e.key === 'PageDown') await advance()
   if (e.key === 'ArrowUp' || e.key === 'PageUp') await goBack()
 }
 
 let wheelLock = 0
 async function onWheel(e) {
+  if (sheetOpen.value) return
+  e.preventDefault()
   const now = Date.now()
   if (now - wheelLock < 500 || Math.abs(e.deltaY) < 12) return
   wheelLock = now
@@ -133,6 +161,7 @@ function onTouchStart(e) {
   startTime = Date.now()
 }
 async function onTouchEnd(e) {
+  if (sheetOpen.value) return
   const t = e.changedTouches[0]
   const dx = t.clientX - startX
   const dy = t.clientY - startY
@@ -167,7 +196,7 @@ function onPhotoTap(e) {
   }
   tapTimer = window.setTimeout(() => {
     tapTimer = 0
-    panelVisible.value = !panelVisible.value
+    chromeVisible.value = !chromeVisible.value
   }, 260)
 }
 
@@ -192,6 +221,7 @@ async function toggleFav() {
 async function toggleMode() {
   await store.resetFeed(store.feedMode === 'random' ? 'personal' : 'random')
   activeId.value = store.nextImage() ?? null
+  closeSheet()
   enteredAt.value = Date.now()
   await loadTags()
   show(store.feedMode === 'random' ? '随机模式' : '个性模式')
@@ -232,10 +262,27 @@ watch(() => store.images.length, async () => {
 </script>
 
 <template>
-  <div class="feed">
+  <div
+    class="feed"
+    @wheel="onWheel"
+    @touchstart.passive="onTouchStart"
+    @touchend.passive="onTouchEnd"
+  >
     <template v-if="activeImage">
-      <!-- 顶部信息条：独立占位，不覆盖图片 -->
-      <header class="feed-top">
+      <Transition name="photo" mode="out-in">
+        <img
+          v-if="url"
+          :key="activeImage.id"
+          :src="url"
+          class="photo"
+          :alt="activeImage.caption || activeImage.originalName"
+          draggable="false"
+        />
+      </Transition>
+      <div class="tap-layer" @click="onPhotoTap"></div>
+
+      <!-- 顶部：模式与进度，轻量浮层 -->
+      <div class="chrome-top" :class="{ hidden: !chromeVisible }">
         <button class="mode" @click="toggleMode">
           <AppIcon name="sparkles" :size="14" />
           {{ feedModeLabel }}
@@ -245,68 +292,78 @@ watch(() => store.images.length, async () => {
           class="top-line"
           :style="{ width: `${total ? (position / total) * 100 : 0}%` }"
         ></i>
-      </header>
-
-      <!-- 图片舞台：只放图片，配文/标签在其下方独立排布 -->
-      <div
-        class="stage"
-        @wheel.prevent="onWheel"
-        @touchstart.passive="onTouchStart"
-        @touchend.passive="onTouchEnd"
-      >
-        <Transition name="photo" mode="out-in">
-          <img
-            v-if="url"
-            :key="activeImage.id"
-            :src="url"
-            class="photo"
-            :alt="activeImage.caption || activeImage.originalName"
-            draggable="false"
-          />
-        </Transition>
-        <div class="photo-tap" @click="onPhotoTap"></div>
-
-        <Transition name="hint">
-          <div v-if="hintVisible" class="hint" @click="dismissHint">
-            <AppIcon name="arrowUp" :size="16" />
-            上滑切换 · 双击喜欢
-          </div>
-        </Transition>
-
-        <button
-          v-if="!panelVisible"
-          class="show-info"
-          @click.stop="panelVisible = true"
-        >
-          <AppIcon name="chevronDown" :size="15" />
-          显示配文
-        </button>
-
-        <span
-          v-for="b in bursts"
-          :key="b.id"
-          class="burst"
-          :style="{ left: b.x + 'px', top: b.y + 'px' }"
-        >
-          <AppIcon name="heartFill" :size="96" />
-        </span>
-
-        <PreloadImage v-for="p in preloadPaths" :key="p" :path="p" />
       </div>
 
-      <!-- 配文与标签面板：常规文档流，图片完整可见 -->
-      <section v-if="panelVisible" class="detail">
-        <CaptionOverlay
-          :image="activeImage"
-          :tags="activeTagObjects"
-          :tag-ids="activeTags"
-          :all-tags="store.tags"
-          @confirm="confirmCaption"
-          @toggle-fav="toggleFav"
-          @set-tags="setTags"
-          @next="advance"
-        />
-      </section>
+      <!-- 底部渐变与左下角信息 -->
+      <div class="scrim" :class="{ hidden: !chromeVisible }"></div>
+
+      <CaptionOverlay
+        v-show="chromeVisible"
+        :image="activeImage"
+        :tags="activeTagObjects"
+        @expand="openSheet(false)"
+      />
+
+      <div v-show="chromeVisible" class="rail">
+        <button
+          class="rail-btn"
+          :class="{ on: activeImage.isFavorite }"
+          :title="activeImage.isFavorite ? '取消喜欢' : '喜欢'"
+          :aria-label="activeImage.isFavorite ? '取消喜欢' : '喜欢'"
+          @click.stop="toggleFav"
+        >
+          <AppIcon :name="activeImage.isFavorite ? 'heartFill' : 'heart'" :size="20" />
+        </button>
+        <button class="rail-btn" title="标签" aria-label="标签" @click.stop="openSheet(false, 'tags')">
+          <AppIcon name="tag" :size="18" />
+        </button>
+        <button class="rail-btn" title="编辑配文" aria-label="编辑配文" @click.stop="openSheet(true, 'caption')">
+          <AppIcon name="sliders" :size="18" />
+        </button>
+        <button class="rail-btn" title="下一张" aria-label="下一张" @click.stop="advance">
+          <AppIcon name="chevronDown" :size="20" />
+        </button>
+      </div>
+
+      <button
+        v-if="!chromeVisible"
+        class="show-info"
+        @click.stop="chromeVisible = true"
+      >
+        <AppIcon name="chevronDown" :size="15" />
+        显示信息
+      </button>
+
+      <Transition name="hint">
+        <div v-if="hintVisible" class="hint" @click="dismissHint">
+          <AppIcon name="arrowUp" :size="16" />
+          上滑切换 · 双击喜欢
+        </div>
+      </Transition>
+
+      <span
+        v-for="b in bursts"
+        :key="b.id"
+        class="burst"
+        :style="{ left: b.x + 'px', top: b.y + 'px' }"
+      >
+        <AppIcon name="heartFill" :size="96" />
+      </span>
+
+      <PreloadImage v-for="p in preloadPaths" :key="p" :path="p" />
+
+      <ImageDetailSheet
+        v-if="sheetOpen"
+        :image="activeImage"
+        :tag-ids="activeTags"
+        :all-tags="store.tags"
+        :start-editing="sheetEdit"
+        :focus="sheetFocus"
+        @close="closeSheet"
+        @confirm="confirmCaption"
+        @set-tags="setTags"
+        @toggle-fav="toggleFav"
+      />
     </template>
 
     <div v-else-if="!store.initialized" class="empty">
@@ -328,55 +385,11 @@ watch(() => store.images.length, async () => {
 
 <style scoped>
 .feed {
-  display: flex;
-  flex-direction: column;
+  position: relative;
   height: 100%;
   background: #000;
   overflow: hidden;
   user-select: none;
-}
-
-/* 顶部条：常规布局，不压图片 */
-.feed-top {
-  position: relative;
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: calc(8px + var(--safe-top)) 14px 8px;
-  background: var(--bg-page);
-  border-bottom: 1px solid var(--line);
-}
-.mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text-2);
-  font-size: 12px;
-}
-.mode:active { background: var(--surface-3); }
-.progress { font-size: 12px; color: var(--text-3); letter-spacing: 0.3px; }
-.top-line {
-  position: absolute;
-  left: 0;
-  bottom: -1px;
-  height: 2px;
-  background: linear-gradient(90deg, var(--accent), var(--accent-2));
-  transition: width 0.25s ease;
-  border-radius: 0 2px 2px 0;
-}
-
-/* 图片舞台 */
-.stage {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-  background: #000;
   touch-action: manipulation;
 }
 .photo {
@@ -388,12 +401,108 @@ watch(() => store.images.length, async () => {
 }
 .photo-enter-active, .photo-leave-active { transition: opacity 0.16s ease; }
 .photo-enter-from, .photo-leave-to { opacity: 0; }
-.photo-tap { position: absolute; inset: 0; z-index: 1; }
+.tap-layer { position: absolute; inset: 0; z-index: 1; }
+
+.chrome-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: calc(10px + var(--safe-top)) 14px 10px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.55), transparent);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.chrome-top.hidden { opacity: 0; transform: translateY(-6px); pointer-events: none; }
+.mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(18, 18, 24, 0.5);
+  color: #fff;
+  font-size: 12px;
+  backdrop-filter: blur(10px);
+}
+.mode:active { background: rgba(40, 40, 50, 0.75); }
+.progress { font-size: 12px; color: rgba(255, 255, 255, 0.82); letter-spacing: 0.3px; }
+.top-line {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  border-radius: 0 2px 2px 0;
+  transition: width 0.25s ease;
+}
+
+.scrim {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 210px;
+  z-index: 3;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 48%, rgba(0, 0, 0, 0.88) 100%);
+  transition: opacity 0.2s ease;
+}
+.scrim.hidden { opacity: 0; }
+
+.rail {
+  position: absolute;
+  right: 12px;
+  bottom: calc(18px + var(--safe-bottom));
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rail-btn {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 50%;
+  background: rgba(18, 18, 24, 0.45);
+  color: #fff;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: transform 0.14s ease, background 0.15s ease;
+}
+.rail-btn:active { transform: scale(0.92); background: rgba(40, 40, 50, 0.75); }
+.rail-btn.on { color: var(--accent); }
+
+.show-info {
+  position: absolute;
+  left: 50%;
+  bottom: calc(18px + var(--safe-bottom));
+  z-index: 5;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(18, 18, 24, 0.65);
+  color: #eee;
+  font-size: 12px;
+  backdrop-filter: blur(10px);
+}
 
 .hint {
   position: absolute;
   left: 50%;
-  top: 16px;
+  top: 18%;
   z-index: 6;
   transform: translateX(-50%);
   display: inline-flex;
@@ -406,28 +515,9 @@ watch(() => store.images.length, async () => {
   color: #fff;
   font-size: 12.5px;
   white-space: nowrap;
-  pointer-events: auto;
 }
 .hint-enter-active, .hint-leave-active { transition: opacity 0.25s ease, transform 0.25s ease; }
 .hint-enter-from, .hint-leave-to { opacity: 0; transform: translate(-50%, 6px); }
-
-.show-info {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  z-index: 5;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
-  background: rgba(20, 20, 26, 0.7);
-  color: #eee;
-  font-size: 12px;
-  backdrop-filter: blur(10px);
-}
 
 .burst {
   position: fixed;
@@ -444,18 +534,8 @@ watch(() => store.images.length, async () => {
   100% { opacity: 0; transform: translate(-50%, -85%) scale(0.9); }
 }
 
-/* 配文面板：最高占 36%，超出内部滚动，确保图片区域始终占主导 */
-.detail {
-  flex: none;
-  max-height: 36%;
-  overflow-y: auto;
-  background: var(--bg-page);
-  border-top: 1px solid var(--line);
-  -webkit-overflow-scrolling: touch;
-}
-
 .empty {
-  flex: 1;
+  height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;

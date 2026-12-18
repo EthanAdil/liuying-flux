@@ -1,10 +1,15 @@
 <script setup>
-import { onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
+import { useUpdateStore } from '@/stores/update'
 import { useToast } from '@/composables/useToast'
 import AppIcon from '@/components/AppIcon.vue'
+import UpdateBanner from '@/components/UpdateBanner.vue'
 
 const store = useAppStore()
+const updateStore = useUpdateStore()
+const route = useRoute()
 const { message, show } = useToast()
 
 const tabs = [
@@ -16,15 +21,20 @@ const tabs = [
   { to: '/settings', icon: 'settings', label: '设置' },
 ]
 
+watch(() => route.path, (path) => updateStore.setRoute(path), { immediate: true })
+
 onMounted(async () => {
+  // 版本/刷新状态独立初始化，不阻塞首屏
+  updateStore.boot().catch(() => undefined)
   try {
     await store.initialize()
-    // Chrome：初始化后尝试获得持久化存储，降低被浏览器清理的概率（不阻塞首屏）
+    // Chrome：初始化后尝试获得持久化存储，降低被浏览器清理的概率
     store.ensurePersistentStorage().catch(() => undefined)
   } catch (e) {
     show(e instanceof Error ? e.message : '初始化失败')
   }
 })
+onBeforeUnmount(() => updateStore.dispose())
 </script>
 
 <template>
@@ -49,6 +59,8 @@ onMounted(async () => {
         <span>{{ t.label }}</span>
       </RouterLink>
     </nav>
+
+    <UpdateBanner />
 
     <Transition name="toast">
       <div v-if="message" class="toast" role="status">{{ message }}</div>

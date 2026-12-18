@@ -6,6 +6,7 @@ import { useImageUrl } from '@/composables/useImageUrl'
 import { collectFromDirectory } from '@/services/importer'
 import ImageTile from '@/components/ImageTile.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import { useCriticalTask } from '@/composables/useCriticalTask'
 
 const store = useAppStore()
 const { show } = useToast()
@@ -351,6 +352,10 @@ function onKeydown(e) {
   else if (showBatchTags.value) showBatchTags.value = false
   else if (selecting.value) exitSelection()
 }
+
+// 导入与编辑期间不自动刷新，避免中断长任务或丢失草稿
+useCriticalTask('importing', () => !!importing.value)
+useCriticalTask('editing', () => !!active.value || showBatchTags.value || selecting.value)
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange)

@@ -1,18 +1,41 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useAppStore } from '@/stores/app'
+import { useUpdateStore } from '@/stores/update'
 import { useToast } from '@/composables/useToast'
+import { useCriticalTask } from '@/composables/useCriticalTask'
 import { storageUsage } from '@/services/storage'
 import { downloadBackup, restoreBackup } from '@/services/backup'
 import { db } from '@/services/db'
+import { BUILD_SHORT } from '@/services/version'
 import AppIcon from '@/components/AppIcon.vue'
 
 const store = useAppStore()
+const updateStore = useUpdateStore()
 const { show } = useToast()
 
 const usage = ref({ usage: 0, quota: 0 })
 const stats = ref({ images: 0, tags: 0, events: 0, candidates: 0 })
 const fileInput = ref(null)
+const backupBusy = ref(false)
+const confirmRepair = ref(false)
+
+// 备份/恢复期间阻止自动刷新
+useCriticalTask('restoring', () => backupBusy.value)
+
+const updateStatusText = computed(() => {
+  switch (updateStore.status) {
+    case 'available': return '发现新版本'
+    case 'scheduled': return `将在 ${updateStore.countdown} 秒后自动刷新`
+    case 'critical': return '等待当前操作完成'
+    case 'applying': return '正在刷新…'
+    case 'failed': return updateStore.lastError || '上次更新未完成'
+    case 'locked': return '今日自动刷新已暂停'
+    default:
+      if (updateStore.hasPending) return '已推迟刷新'
+      return updateStore.locked ? '自动刷新已暂停' : '已是最新'
+  }
+})
 
 const usagePct = computed(() => {
   if (!usage.value.quota) return 0
@@ -57,11 +80,14 @@ async function requestPersist() {
 }
 
 async function doExport() {
+  backupBusy.value = true
   try {
     await downloadBackup()
     show('备份已导出')
   } catch (e) {
     show(e instanceof Error ? e.message : '导出失败')
+  } finally {
+    backupBusy.value = false
   }
 }
 
@@ -75,6 +101,7 @@ async function onRestore(e) {
   if (!file) return
   const ok = window.confirm('恢复备份会覆盖当前数据，确定继续？')
   if (!ok) return
+  backupBusy.value = true
   try {
     const r = await restoreBackup(file)
     await store.loadImages()
@@ -83,7 +110,18 @@ async function onRestore(e) {
     show(`已恢复 ${r.images} 张图片`)
   } catch (err) {
     show(err instanceof Error ? err.message : '恢复失败')
+  } finally {
+    backupBusy.value = false
   }
+}
+
+async function checkUpdate() {
+  await updateStore.checkNow()
+}
+
+function doRepair() {
+  confirmRepair.value = false
+  updateStore.repair()
 }
 
 onMounted(refresh)
@@ -139,6 +177,42 @@ onMounted(refresh)
       </button>
       <p class="muted small">
         在 Chrome 中，授予持久化存储后，浏览器不会在磁盘紧张时自动清理本站数据；仍建议定期导出备份。
+      </p>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <AppIcon name="refresh" :size="18" />
+        应用更新
+      </div>
+      <div class="version-row">
+        <span>当前版本</span>
+        <b>v{{ updateStore.version }} · {{ BUILD_SHORT }}</b>
+      </div>
+      <div class="version-row">
+        <span>更新状态</span>
+        <span class="upd-status" :class="updateStore.status">{{ updateStatusText }}</span>
+      </div>
+      <div class="row wrap" style="margin-top: 12px">
+        <button
+          class="btn ghost"
+          :disabled="updateStore.checking || updateStore.status === 'applying'"
+          @click="checkUpdate"
+        >
+          <AppIcon name="refresh" :size="15" />
+          {{ updateStore.checking ? '检查中…' : '检查更新' }}
+        </button>
+        <button class="btn outline" @click="confirmRepair = true">修复更新缓存</button>
+      </div>
+      <div v-if="confirmRepair" class="confirm-bar">
+        <span>修复会重新下载应用外壳并清除旧缓存，不会删除图片、标签与设置。</span>
+        <div class="row">
+          <button class="btn sm danger" @click="doRepair">确定修复</button>
+          <button class="btn sm ghost" @click="confirmRepair = false">取消</button>
+        </div>
+      </div>
+      <p class="muted small">
+        自动刷新在导入、配文/标签编辑、备份恢复期间会被暂停；连续刷新失败 3 次会暂停当日自动刷新。
       </p>
     </div>
 
@@ -221,6 +295,20 @@ onMounted(refresh)
   transition: width 0.3s ease;
 }
 .small { font-size: 12px; }
+.version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+  border-bottom: 1px dashed var(--line);
+}
+.version-row b { color: var(--text); font-weight: 600; }
+.upd-status { color: var(--text-2); }
+.upd-status.available, .upd-status.scheduled, .upd-status.critical { color: var(--accent-2); }
+.upd-status.failed, .upd-status.locked { color: var(--warn); }
 .persist-row { display: flex; align-items: flex-start; gap: 10px; }
 .status {
   flex: none;

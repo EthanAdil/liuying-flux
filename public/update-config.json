@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "delaySeconds": 30,
+  "dedupeWindowMinutes": 10,
+  "maxFailuresPerDay": 3,
+  "criticalRoutes": [],
+  "criticalGuards": ["editing", "importing", "restoring", "tag-editing"]
+}

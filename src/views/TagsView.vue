@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { getDB } from '@/services/db'
+import { useCriticalTask } from '@/composables/useCriticalTask'
 import AppIcon from '@/components/AppIcon.vue'
 
 const store = useAppStore()
@@ -19,6 +20,9 @@ const editingId = ref(null)
 const editName = ref('')
 const editColor = ref('#ff2d55')
 const confirmDeleteId = ref(null)
+
+// 标签编辑中不自动刷新，避免丢失未保存修改
+useCriticalTask('tag-editing', () => editingId.value !== null)
 
 async function refresh() {
   await store.loadTags()

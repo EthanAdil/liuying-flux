@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -8,10 +9,36 @@ import { VitePWA } from 'vite-plugin-pwa'
 // 配合 hash 路由，刷新子路径不会 404。
 const base = process.env.VITE_BASE || '/'
 
+// 构建身份：用于前端检测“是否发布了新版本”。GitHub Actions 使用 commit SHA，
+// 本地构建使用时间戳，保证每次构建可区分。
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+const buildId = process.env.GITHUB_SHA
+  ? `${pkg.version}-${process.env.GITHUB_SHA.slice(0, 7)}`
+  : `${pkg.version}-${Date.now().toString(36)}`
+
+// 构建时额外产出版本描述文件，旧页面可 no-store 拉取它来发现新部署
+function versionManifest() {
+  return {
+    name: 'flux-version-manifest',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: JSON.stringify({ version: pkg.version, buildId }, null, 2),
+      })
+    },
+  }
+}
+
 export default defineConfig({
   base,
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version),
+    __BUILD_ID__: JSON.stringify(buildId),
+  },
   plugins: [
     vue(),
+    versionManifest(),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'icons/*.png'],
