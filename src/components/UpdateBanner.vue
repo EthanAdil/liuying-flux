@@ -68,15 +68,18 @@ const desc = computed(() => {
 <style scoped>
 .update-banner {
   position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 10px);
+  left: var(--bottom-inset);
+  right: var(--bottom-inset);
+  bottom: var(--content-bottom);
+  max-width: var(--bottom-max-w);
+  margin: 0 auto;
+  min-height: var(--tabbar-h);
   z-index: 40;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 16px;
+  border-radius: var(--bottom-radius);
   background: rgba(24, 24, 30, 0.97);
   border: 1px solid var(--line-strong);
   box-shadow: var(--shadow-lg);
@@ -97,14 +100,14 @@ const desc = computed(() => {
 .upd-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .upd-text b { font-size: 13px; font-weight: 650; color: var(--text); }
 .upd-text span {
-  font-size: 11.5px;
+  font-size: var(--bottom-font-sm);
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .upd-actions { flex: none; display: flex; align-items: center; gap: 6px; }
-.upd-wait { font-size: 11.5px; color: var(--text-3); }
+.upd-wait { font-size: var(--bottom-font-sm); color: var(--text-3); }
 .upd-enter-active, .upd-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
 .upd-enter-from, .upd-leave-to { opacity: 0; transform: translateY(10px); }
 @keyframes upd-spin { to { transform: rotate(360deg); } }

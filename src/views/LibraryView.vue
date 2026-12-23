@@ -658,7 +658,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.page { padding-bottom: 96px; }
+.page { padding-bottom: calc(var(--content-bottom) + 76px); }
 
 /* 导入区 */
 .import-card {
@@ -761,22 +761,25 @@ onBeforeUnmount(() => {
 /* 批量栏 */
 .batchbar {
   position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 10px);
+  left: var(--bottom-inset);
+  right: var(--bottom-inset);
+  bottom: var(--content-bottom);
+  max-width: var(--bottom-max-w);
+  margin: 0 auto;
+  min-height: var(--tabbar-h);
   z-index: 80;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 16px;
+  border-radius: var(--bottom-radius);
   background: rgba(24, 24, 30, 0.97);
   border: 1px solid var(--line-strong);
   box-shadow: var(--shadow-lg);
 }
 .batch-left, .batch-right { display: flex; align-items: center; gap: 4px; }
-.batch-count { font-size: 12px; color: var(--text-3); margin-left: 4px; }
+.batch-count { font-size: var(--bottom-font-md); color: var(--text-3); margin-left: 4px; }
 .batch-btn {
   display: inline-flex;
   flex-direction: column;
@@ -788,7 +791,7 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   background: transparent;
   color: var(--text-2);
-  font-size: 10.5px;
+  font-size: var(--bottom-font-nav);
 }
 .batch-btn:active { background: var(--surface-3); }
 .batch-btn.danger { color: #ff879b; }
@@ -797,7 +800,7 @@ onBeforeUnmount(() => {
 .batchbar-enter-from, .batchbar-leave-to { opacity: 0; transform: translateY(12px); }
 
 /* 弹层内容 */
-.preview { width: 100%; max-height: 42vh; object-fit: contain; background: #000; border-radius: 12px; display: block; }
+.preview { width: 100%; max-height: 48vh; object-fit: contain; background: #000; border-radius: 12px; display: block; }
 .meta { margin: 10px 0; }
 .candidate-tip { font-size: 11px; color: #ff9aab; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }

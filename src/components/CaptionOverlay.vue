@@ -40,25 +40,31 @@ const visibleTags = computed(() => props.tags.slice(0, 3))
 <style scoped>
 .brief {
   position: absolute;
-  left: 16px;
-  right: 84px;
-  bottom: calc(18px + var(--safe-bottom));
+  left: 12px;
+  right: 74px;
+  bottom: var(--content-bottom);
   z-index: 4;
-  color: #fff;
+  min-height: 44px;
+  padding: 4px 2px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  color: var(--bottom-text);
   cursor: pointer;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  text-shadow: var(--bottom-text-shadow);
 }
 .line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.line .detail { flex: none; }
 .text {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: 14px;
-  line-height: 1.45;
+  font-size: var(--bottom-font-lg);
+  line-height: var(--bottom-line);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.placeholder { color: rgba(255, 255, 255, 0.7); }
+.placeholder { color: var(--bottom-text-3); }
 .cand {
   flex: none;
   padding: 1px 6px;
@@ -73,30 +79,29 @@ const visibleTags = computed(() => props.tags.slice(0, 3))
   display: inline-flex;
   align-items: center;
   gap: 1px;
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.62);
+  font-size: var(--bottom-font-sm);
+  color: var(--bottom-text-3);
 }
 .tags {
   display: flex;
   flex-wrap: nowrap;
-  gap: 6px;
+  gap: var(--bottom-gap);
   margin-top: 6px;
   overflow: hidden;
 }
 .tag {
   flex: none;
-  padding: 2px 8px;
+  padding: 3px 9px;
+  border: 1px solid var(--bottom-tag-border);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  font-size: 11px;
-  color: #ffd3dc;
-  text-shadow: none;
+  background: transparent;
+  font-size: var(--bottom-font-xs);
+  line-height: 1.35;
+  color: var(--bottom-tag-color);
   max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tag.more { color: rgba(255, 255, 255, 0.7); }
+.tag.more { color: var(--bottom-text-3); }
 </style>

@@ -149,14 +149,14 @@ onBeforeUnmount(() => clearTimeout(timer))
 
 <style scoped>
 .search-panel {
-  margin: 0 -16px 12px;
-  padding: 0 16px 10px;
+  margin: 0 calc(var(--page-pad) * -1) 10px;
+  padding: 0 var(--page-pad) 8px;
 }
 .filter-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .clear-all { margin-left: auto; }
 .tag-line { margin-top: 10px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 @media (min-width: 720px) {
-  .search-panel { margin-left: -24px; margin-right: -24px; padding-left: 24px; padding-right: 24px; }
+  .search-panel { margin-left: calc(var(--page-pad) * -1); margin-right: calc(var(--page-pad) * -1); padding-left: var(--page-pad); padding-right: var(--page-pad); }
 }
 </style>

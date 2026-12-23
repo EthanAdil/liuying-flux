@@ -269,6 +269,8 @@ watch(() => store.images.length, async () => {
     @touchend.passive="onTouchEnd"
   >
     <template v-if="activeImage">
+      <!-- 同图虚化层铺底：图片按 contain 完整展示，两侧留白不再空洞 -->
+      <img v-if="url" :src="url" class="photo-blur" alt="" aria-hidden="true" draggable="false" />
       <Transition name="photo" mode="out-in">
         <img
           v-if="url"
@@ -294,7 +296,7 @@ watch(() => store.images.length, async () => {
         ></i>
       </div>
 
-      <!-- 底部渐变与左下角信息 -->
+      <!-- 底部渐变与左下角信息（均为悬浮层，不占用图片展示高度） -->
       <div class="scrim" :class="{ hidden: !chromeVisible }"></div>
 
       <CaptionOverlay
@@ -392,6 +394,17 @@ watch(() => store.images.length, async () => {
   user-select: none;
   touch-action: manipulation;
 }
+.photo-blur {
+  position: absolute;
+  inset: -24px;
+  width: calc(100% + 48px);
+  height: calc(100% + 48px);
+  object-fit: cover;
+  filter: blur(28px) brightness(0.42) saturate(1.15);
+  transform: scale(1.04);
+  opacity: 0.9;
+  pointer-events: none;
+}
 .photo {
   position: absolute;
   inset: 0;
@@ -413,7 +426,7 @@ watch(() => store.images.length, async () => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: calc(10px + var(--safe-top)) 14px 10px;
+  padding: calc(4px + var(--safe-top)) 12px 12px;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.55), transparent);
   transition: opacity 0.18s ease, transform 0.18s ease;
 }
@@ -421,17 +434,26 @@ watch(() => store.images.length, async () => {
 .mode {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  gap: 6px;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--glass-border);
   border-radius: 999px;
-  background: rgba(18, 18, 24, 0.5);
+  background: var(--glass);
   color: #fff;
-  font-size: 12px;
-  backdrop-filter: blur(10px);
+  font-size: 12.5px;
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  transition: background 0.15s ease, transform 0.14s ease;
 }
-.mode:active { background: rgba(40, 40, 50, 0.75); }
-.progress { font-size: 12px; color: rgba(255, 255, 255, 0.82); letter-spacing: 0.3px; }
+.mode:active { background: var(--glass-strong); transform: scale(0.97); }
+.progress {
+  padding: 0 4px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.86);
+  letter-spacing: 0.3px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+}
 .top-line {
   position: absolute;
   left: 0;
@@ -447,56 +469,60 @@ watch(() => store.images.length, async () => {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 210px;
+  height: var(--bottom-scrim-h);
   z-index: 3;
   pointer-events: none;
-  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 48%, rgba(0, 0, 0, 0.88) 100%);
+  background: var(--bottom-scrim);
   transition: opacity 0.2s ease;
 }
 .scrim.hidden { opacity: 0; }
 
 .rail {
   position: absolute;
-  right: 12px;
-  bottom: calc(18px + var(--safe-bottom));
+  right: 10px;
+  bottom: var(--content-bottom);
   z-index: 5;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  transition: opacity 0.18s ease, transform 0.18s ease;
 }
 .rail-btn {
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--glass-border);
   border-radius: 50%;
-  background: rgba(18, 18, 24, 0.45);
+  background: var(--glass);
   color: #fff;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
   transition: transform 0.14s ease, background 0.15s ease;
 }
-.rail-btn:active { transform: scale(0.92); background: rgba(40, 40, 50, 0.75); }
+.rail-btn:active { transform: scale(0.92); background: var(--glass-strong); }
 .rail-btn.on { color: var(--accent); }
 
 .show-info {
   position: absolute;
   left: 50%;
-  bottom: calc(18px + var(--safe-bottom));
-  z-index: 5;
+  bottom: var(--content-bottom);
+  z-index: 6;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--glass-border);
   border-radius: 999px;
-  background: rgba(18, 18, 24, 0.65);
-  color: #eee;
-  font-size: 12px;
-  backdrop-filter: blur(10px);
+  background: var(--glass-strong);
+  color: var(--bottom-text);
+  font-size: var(--bottom-font-btn);
+  white-space: nowrap;
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
 }
 
 .hint {
@@ -542,7 +568,7 @@ watch(() => store.images.length, async () => {
   justify-content: center;
   gap: 10px;
   text-align: center;
-  padding: 24px;
+  padding: 24px 24px calc(var(--tabbar-space) + 24px);
 }
 .empty-logo { font-size: 32px; font-weight: 800; letter-spacing: 3px; margin-bottom: 2px; }
 .empty-title { margin: 0; font-size: 15px; color: var(--text-2); }
