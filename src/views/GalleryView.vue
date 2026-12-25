@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useToast } from '@/composables/useToast'
 import { BASE_URL } from '@/config'
 import AppIcon from '@/components/AppIcon.vue'
+import ZoomableImage from '@/components/ZoomableImage.vue'
 
 const { show } = useToast()
 const data = ref({ photos: [], fetchedAt: '', source: '' })
@@ -30,7 +31,8 @@ const position = computed(() => cursor.value + 1)
 const total = computed(() => queue.value.length)
 // 全屏控件全部以浮层叠加在图片上，单击图片可隐藏/恢复浮层
 const chromeVisible = ref(true)
-let swipeAt = 0
+// 切图方向：驱动 300ms 切换动画
+const navDir = ref('next')
 
 // ---------- 缩略图预览条：当前位置前后各 10 张 ----------
 const THUMB_SPAN = 10
@@ -50,6 +52,7 @@ const thumbs = computed(() => {
 
 function jumpTo(index) {
   if (index === cursor.value) return
+  navDir.value = index > cursor.value ? 'next' : 'prev'
   cursor.value = index
 }
 
@@ -130,6 +133,7 @@ function advance() {
     show('没有匹配的图片')
     return
   }
+  navDir.value = 'next'
   chromeVisible.value = true
   if (cursor.value >= queue.value.length - 1) {
     refill()
@@ -144,6 +148,7 @@ function goBack() {
     show('已经是第一张')
     return
   }
+  navDir.value = 'prev'
   chromeVisible.value = true
   cursor.value--
 }
@@ -191,10 +196,21 @@ function openSource(p) {
   window.open(p.sourceUrl, '_blank', 'noopener')
 }
 
-function onStageClick() {
+// 单击显隐浮层；1x 下上下滑动切图（缩放后由图片舞台接管为平移）
+function onStageTap() {
   if (view.value !== 'full' || showFilter.value || lightbox.value) return
-  if (Date.now() - swipeAt < 320) return
   chromeVisible.value = !chromeVisible.value
+}
+
+async function onStageSwipe(dir) {
+  if (view.value !== 'full' || showFilter.value || lightbox.value) return
+  navDir.value = dir
+  if (dir === 'next') advance()
+  else goBack()
+}
+
+function onLightboxTap({ zoomed }) {
+  if (!zoomed) lightbox.value = null
 }
 
 function onKey(e) {
@@ -206,45 +222,6 @@ function onKey(e) {
   if (view.value !== 'full' || showFilter.value || lightbox.value) return
   if (e.key === 'ArrowDown' || e.key === 'PageDown') advance()
   else if (e.key === 'ArrowUp' || e.key === 'PageUp') goBack()
-}
-
-let wheelLock = 0
-function onWheel(e) {
-  if (view.value !== 'full' || showFilter.value || lightbox.value) return
-  const now = Date.now()
-  if (now - wheelLock < 450 || Math.abs(e.deltaY) < 12) return
-  wheelLock = now
-  if (e.deltaY > 0) advance()
-  else goBack()
-}
-
-let startX = 0
-let startY = 0
-let startTime = 0
-let touchLock = 0
-function onTouchStart(e) {
-  if (view.value !== 'full' || showFilter.value || lightbox.value) return
-  const t = e.touches[0]
-  startX = t.clientX
-  startY = t.clientY
-  startTime = Date.now()
-}
-function onTouchEnd(e) {
-  if (view.value !== 'full' || showFilter.value || lightbox.value) return
-  const t = e.changedTouches[0]
-  const dx = t.clientX - startX
-  const dy = t.clientY - startY
-  const dt = Math.max(1, Date.now() - startTime)
-  const now = Date.now()
-  if (now - touchLock < 380) return
-  if (Math.abs(dx) > Math.abs(dy)) return
-  const threshold = Math.min(90, Math.max(40, window.innerHeight * 0.08))
-  const isFlick = Math.abs(dy) / dt > 0.45 && Math.abs(dy) > 24
-  if (Math.abs(dy) < threshold && !isFlick) return
-  touchLock = now
-  swipeAt = now
-  if (dy < 0) advance()
-  else goBack()
 }
 
 watch(filtered, () => {
@@ -315,28 +292,25 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <!-- 全屏单图视图：图片铺满整屏，工具条/按钮/信息/缩略图全部悬浮叠加 -->
     <div v-show="view === 'full'" class="gfeed">
       <template v-if="current">
-        <div
-          class="gstage"
-          @wheel.prevent="onWheel"
-          @touchstart.passive="onTouchStart"
-          @touchend.passive="onTouchEnd"
-          @click="onStageClick"
-        >
-          <img
-            class="blur-bg"
-            :key="'bg-' + current.id"
-            :src="current.imageUrl"
-            referrerpolicy="no-referrer"
-            aria-hidden="true"
-          />
-          <img
-            :key="current.id"
-            :src="current.imageUrl"
-            :alt="current.caption || (current.tags || []).join(' ')"
-            referrerpolicy="no-referrer"
-            class="photo"
-          />
-        </div>
+        <img
+          class="blur-bg"
+          :key="'bg-' + current.id"
+          :src="current.imageUrl"
+          referrerpolicy="no-referrer"
+          aria-hidden="true"
+        />
+        <ZoomableImage
+          :src="current.imageUrl"
+          :alt="current.caption || (current.tags || []).join(' ')"
+          :aspect="current.width && current.height ? current.width / current.height : 0"
+          :reset-key="`${cursor}-${current.id}`"
+          :switch-direction="navDir"
+          swipe-enabled
+          double-tap-action="zoom"
+          :tap-delay="260"
+          @tap="onStageTap"
+          @swipe="onStageSwipe"
+        />
 
         <div class="g-scrim" :class="{ hidden: !chromeVisible }"></div>
 
@@ -463,12 +437,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         referrerpolicy="no-referrer"
         aria-hidden="true"
       />
-      <img
-        class="lb-photo"
+      <ZoomableImage
         :src="lightbox.imageUrl"
-        referrerpolicy="no-referrer"
         :alt="lightbox.caption || ''"
-        @click="lightbox = null"
+        :aspect="lightbox.width && lightbox.height ? lightbox.width / lightbox.height : 0"
+        :reset-key="lightbox.id"
+        double-tap-action="zoom"
+        :tap-delay="260"
+        @tap="onLightboxTap"
       />
       <button class="close" aria-label="关闭" @click="lightbox = null">
         <AppIcon name="close" :size="18" />
@@ -626,7 +602,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 /* ---------- 全屏单图：整屏舞台 + 悬浮层 ---------- */
 .gfeed { position: absolute; inset: 0; z-index: 1; background: #000; user-select: none; overflow: hidden; }
-.gstage { position: absolute; inset: 0; overflow: hidden; background: #000; touch-action: manipulation; cursor: pointer; }
 /* 同一张图生成的虚化层铺满整屏，主图按 contain 完整展示 */
 .blur-bg {
   position: absolute;
@@ -639,7 +614,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   opacity: 0.9;
   pointer-events: none;
 }
-.gstage .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1; }
 
 .g-scrim {
   position: absolute;
@@ -891,14 +865,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   opacity: 0.9;
   pointer-events: none;
   z-index: 0;
-}
-.lb-photo {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  z-index: 1;
 }
 .close {
   position: absolute;

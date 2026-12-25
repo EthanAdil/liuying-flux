@@ -7,12 +7,23 @@ import CaptionOverlay from '@/components/CaptionOverlay.vue'
 import ImageDetailSheet from '@/components/ImageDetailSheet.vue'
 import PreloadImage from '@/components/PreloadImage.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import LikeHeart from '@/components/LikeHeart.vue'
+import HeartBurst from '@/components/HeartBurst.vue'
+import ZoomableImage from '@/components/ZoomableImage.vue'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 
 const store = useAppStore()
 const { show } = useToast()
 
 const activeId = ref(null)
+// 切图方向：驱动 300ms 切换动画（next 上滑进入，prev 下滑进入）
+const navDir = ref('next')
+// 每次切图递增：即使新一轮洗牌回到同一张图，也能触发缩放舞台复位
+const viewSeq = ref(0)
+function setActive(id) {
+  activeId.value = id
+  viewSeq.value++
+}
 const activeImage = computed(
   () => store.images.find((i) => i.id === activeId.value) ?? null,
 )
@@ -20,8 +31,15 @@ const activeTags = ref([])
 const activeTagObjects = computed(() =>
   store.tags.filter((t) => activeTags.value.includes(t.id)),
 )
-const activePath = computed(() => activeImage.value?.thumbMedium ?? '')
+// 全屏展示直接用 OPFS 中的原图，保证与原始清晰度一致；虚化背景用中图降低解码开销
+const activePath = computed(
+  () => activeImage.value?.fileHandle || activeImage.value?.thumbMedium || '',
+)
+const blurPath = computed(
+  () => activeImage.value?.thumbMedium || activeImage.value?.fileHandle || '',
+)
 const { url } = useImageUrl(activePath)
+const { url: blurUrl } = useImageUrl(blurPath)
 
 const total = computed(() => store.images.length)
 const position = computed(() => store.feed.indexOf(activeId.value ?? -1) + 1)
@@ -35,27 +53,34 @@ const sheetEdit = ref(false)
 const sheetFocus = ref('')
 // 详情弹层打开时阻止自动刷新，避免丢失正在编辑的配文
 useCriticalTask('editing', () => sheetOpen.value)
-let tapTimer = 0
 const bursts = ref([])
 let burstSeq = 0
 
 // 首次进入的手势引导
-const HINT_KEY = 'flux.feed.hint.v2'
+const HINT_KEY = 'flux.feed.hint.v3'
 const hintVisible = ref(false)
 let hintTimer = 0
 
-// 预加载：下一张、下下张、上一张
+// 预加载：前后相邻原图（正反向切图都即切即清晰）+ 相邻中图（虚化背景与兜底）
 const preloadPaths = computed(() => {
   if (!activeImage.value) return []
   const idx = store.feed.indexOf(activeImage.value.id)
   if (idx < 0) return []
-  const ids = []
-  if (store.feed[idx + 1] != null) ids.push(store.feed[idx + 1])
-  if (store.feed[idx + 2] != null) ids.push(store.feed[idx + 2])
-  if (idx > 0) ids.push(store.feed[idx - 1])
-  return ids
-    .map((id) => store.images.find((i) => i.id === id)?.thumbMedium)
-    .filter(Boolean)
+  const pick = (i) => store.images.find((img) => img.id === store.feed[i])
+  const out = []
+  const next = pick(idx + 1)
+  if (next) {
+    out.push(next.fileHandle || next.thumbMedium)
+    out.push(next.thumbMedium)
+  }
+  const next2 = pick(idx + 2)
+  if (next2?.thumbMedium) out.push(next2.thumbMedium)
+  const prev = pick(idx - 1)
+  if (prev) {
+    out.push(prev.fileHandle || prev.thumbMedium)
+    out.push(prev.thumbMedium)
+  }
+  return Array.from(new Set(out.filter(Boolean)))
 })
 
 async function loadTags() {
@@ -88,6 +113,7 @@ function closeSheet() {
 async function advance() {
   dismissHint()
   closeSheet()
+  navDir.value = 'next'
   if (activeId.value != null) {
     const dwell = Date.now() - enteredAt.value
     await store.recordEvent({
@@ -106,9 +132,9 @@ async function advance() {
       show('还没有图片，去「资源」页导入吧')
       return
     }
-    activeId.value = again
+    setActive(again)
   } else {
-    activeId.value = next
+    setActive(next)
   }
   enteredAt.value = Date.now()
   chromeVisible.value = true
@@ -120,7 +146,8 @@ async function goBack() {
   closeSheet()
   const idx = store.feed.indexOf(activeId.value ?? -1)
   if (idx > 0) {
-    activeId.value = store.feed[idx - 1]
+    navDir.value = 'prev'
+    setActive(store.feed[idx - 1])
     enteredAt.value = Date.now()
     chromeVisible.value = true
     await loadTags()
@@ -139,65 +166,31 @@ async function onKey(e) {
   if (e.key === 'ArrowUp' || e.key === 'PageUp') await goBack()
 }
 
-let wheelLock = 0
-async function onWheel(e) {
-  if (sheetOpen.value) return
-  e.preventDefault()
-  const now = Date.now()
-  if (now - wheelLock < 500 || Math.abs(e.deltaY) < 12) return
-  wheelLock = now
-  if (e.deltaY > 0) await advance()
-  else await goBack()
-}
-
-let startX = 0
-let startY = 0
-let startTime = 0
-let touchLock = 0
-function onTouchStart(e) {
-  const t = e.touches[0]
-  startX = t.clientX
-  startY = t.clientY
-  startTime = Date.now()
-}
-async function onTouchEnd(e) {
-  if (sheetOpen.value) return
-  const t = e.changedTouches[0]
-  const dx = t.clientX - startX
-  const dy = t.clientY - startY
-  const dt = Math.max(1, Date.now() - startTime)
-  const now = Date.now()
-  if (now - touchLock < 380) return
-  // 横向位移占优：交给系统处理（含 iOS 左侧返回手势），不切图
-  if (Math.abs(dx) > Math.abs(dy)) return
-  const threshold = Math.min(90, Math.max(40, window.innerHeight * 0.08))
-  const isFlick = Math.abs(dy) / dt > 0.45 && Math.abs(dy) > 24
-  if (Math.abs(dy) < threshold && !isFlick) return
-  touchLock = now
-  if (dy < 0) await advance()
-  else await goBack()
-}
-
 function spawnBurst(x, y) {
   const id = ++burstSeq
   bursts.value.push({ id, x, y })
   window.setTimeout(() => {
     bursts.value = bursts.value.filter((b) => b.id !== id)
-  }, 780)
+  }, 920)
 }
 
-function onPhotoTap(e) {
-  if (tapTimer) {
-    window.clearTimeout(tapTimer)
-    tapTimer = 0
-    spawnBurst(e.clientX, e.clientY)
-    if (activeImage.value && !activeImage.value.isFavorite) toggleFav()
-    return
-  }
-  tapTimer = window.setTimeout(() => {
-    tapTimer = 0
-    chromeVisible.value = !chromeVisible.value
-  }, 260)
+// 单击显隐浮层；双击喜欢（带爱心爆裂动效）；1x 下上下滑动切图（缩放后由图片舞台接管为平移）
+function onPhotoTap() {
+  if (sheetOpen.value) return
+  chromeVisible.value = !chromeVisible.value
+}
+
+function onPhotoDoubleTap({ x, y }) {
+  if (sheetOpen.value) return
+  spawnBurst(x, y)
+  if (activeImage.value && !activeImage.value.isFavorite) toggleFav()
+}
+
+async function onPhotoSwipe(dir) {
+  if (sheetOpen.value) return
+  navDir.value = dir
+  if (dir === 'next') await advance()
+  else await goBack()
 }
 
 async function setTags(ids) {
@@ -213,14 +206,18 @@ async function confirmCaption(text) {
 }
 
 async function toggleFav() {
-  if (activeImage.value) {
+  if (!activeImage.value) return
+  try {
     await store.toggleFavorite(activeImage.value.id)
+  } catch (e) {
+    show(e instanceof Error ? e.message : '操作失败')
   }
 }
 
 async function toggleMode() {
   await store.resetFeed(store.feedMode === 'random' ? 'personal' : 'random')
-  activeId.value = store.nextImage() ?? null
+  navDir.value = 'next'
+  setActive(store.nextImage() ?? null)
   closeSheet()
   enteredAt.value = Date.now()
   await loadTags()
@@ -236,10 +233,10 @@ onMounted(async () => {
   }
   const pending = store.consumePendingFeed()
   if (pending !== null) {
-    activeId.value = pending
+    setActive(pending)
   } else {
     await store.resetFeed('random')
-    activeId.value = store.nextImage() ?? null
+    setActive(store.nextImage() ?? null)
   }
   await loadTags()
   if (!localStorage.getItem(HINT_KEY)) {
@@ -249,39 +246,37 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
-  window.clearTimeout(tapTimer)
   window.clearTimeout(hintTimer)
 })
 watch(() => store.images.length, async () => {
   if (activeId.value == null && store.images.length) {
     await store.resetFeed()
-    activeId.value = store.nextImage() ?? null
+    setActive(store.nextImage() ?? null)
     await loadTags()
   }
 })
 </script>
 
 <template>
-  <div
-    class="feed"
-    @wheel="onWheel"
-    @touchstart.passive="onTouchStart"
-    @touchend.passive="onTouchEnd"
-  >
+  <div class="feed">
     <template v-if="activeImage">
       <!-- 同图虚化层铺底：图片按 contain 完整展示，两侧留白不再空洞 -->
-      <img v-if="url" :src="url" class="photo-blur" alt="" aria-hidden="true" draggable="false" />
-      <Transition name="photo" mode="out-in">
-        <img
-          v-if="url"
-          :key="activeImage.id"
-          :src="url"
-          class="photo"
-          :alt="activeImage.caption || activeImage.originalName"
-          draggable="false"
-        />
-      </Transition>
-      <div class="tap-layer" @click="onPhotoTap"></div>
+      <img v-if="blurUrl" :src="blurUrl" class="photo-blur" alt="" aria-hidden="true" draggable="false" />
+      <!-- 原图直出 + 缩放舞台：双指捏合 / 滚轮缩放 1x-5x、拖拽平移、边界回弹 -->
+      <ZoomableImage
+        v-if="url"
+        :src="url"
+        :alt="activeImage.caption || activeImage.originalName"
+        :aspect="activeImage.width && activeImage.height ? activeImage.width / activeImage.height : 0"
+        :reset-key="`${activeImage.id}-${viewSeq}`"
+        :switch-direction="navDir"
+        swipe-enabled
+        double-tap-action="like"
+        :tap-delay="260"
+        @tap="onPhotoTap"
+        @double-tap="onPhotoDoubleTap"
+        @swipe="onPhotoSwipe"
+      />
 
       <!-- 顶部：模式与进度，轻量浮层 -->
       <div class="chrome-top" :class="{ hidden: !chromeVisible }">
@@ -307,15 +302,15 @@ watch(() => store.images.length, async () => {
       />
 
       <div v-show="chromeVisible" class="rail">
-        <button
+        <LikeHeart
           class="rail-btn"
           :class="{ on: activeImage.isFavorite }"
+          :active="!!activeImage.isFavorite"
+          :size="20"
           :title="activeImage.isFavorite ? '取消喜欢' : '喜欢'"
           :aria-label="activeImage.isFavorite ? '取消喜欢' : '喜欢'"
-          @click.stop="toggleFav"
-        >
-          <AppIcon :name="activeImage.isFavorite ? 'heartFill' : 'heart'" :size="20" />
-        </button>
+          @toggle="toggleFav"
+        />
         <button class="rail-btn" title="标签" aria-label="标签" @click.stop="openSheet(false, 'tags')">
           <AppIcon name="tag" :size="18" />
         </button>
@@ -339,18 +334,11 @@ watch(() => store.images.length, async () => {
       <Transition name="hint">
         <div v-if="hintVisible" class="hint" @click="dismissHint">
           <AppIcon name="arrowUp" :size="16" />
-          上滑切换 · 双击喜欢
+          上滑切换 · 双击喜欢 · 双指/滚轮缩放
         </div>
       </Transition>
 
-      <span
-        v-for="b in bursts"
-        :key="b.id"
-        class="burst"
-        :style="{ left: b.x + 'px', top: b.y + 'px' }"
-      >
-        <AppIcon name="heartFill" :size="96" />
-      </span>
+      <HeartBurst v-for="b in bursts" :key="b.id" :x="b.x" :y="b.y" />
 
       <PreloadImage v-for="p in preloadPaths" :key="p" :path="p" />
 
@@ -405,16 +393,6 @@ watch(() => store.images.length, async () => {
   opacity: 0.9;
   pointer-events: none;
 }
-.photo {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-.photo-enter-active, .photo-leave-active { transition: opacity 0.16s ease; }
-.photo-enter-from, .photo-leave-to { opacity: 0; }
-.tap-layer { position: absolute; inset: 0; z-index: 1; }
 
 .chrome-top {
   position: absolute;
@@ -544,21 +522,6 @@ watch(() => store.images.length, async () => {
 }
 .hint-enter-active, .hint-leave-active { transition: opacity 0.25s ease, transform 0.25s ease; }
 .hint-enter-from, .hint-leave-to { opacity: 0; transform: translate(-50%, 6px); }
-
-.burst {
-  position: fixed;
-  z-index: 7;
-  pointer-events: none;
-  color: var(--accent);
-  transform: translate(-50%, -50%);
-  filter: drop-shadow(0 6px 18px rgba(255, 45, 85, 0.5));
-  animation: burst 0.78s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
-}
-@keyframes burst {
-  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.4); }
-  30% { opacity: 1; transform: translate(-50%, -50%) scale(1.15); }
-  100% { opacity: 0; transform: translate(-50%, -85%) scale(0.9); }
-}
 
 .empty {
   height: 100%;

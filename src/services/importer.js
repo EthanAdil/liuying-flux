@@ -1,9 +1,22 @@
 import { db } from './db'
 import { generateCaption, readTakenAt } from './captioner'
-import { dominantColor, makeThumbnail, sha256, storageUsage, writeFile } from './storage'
+import { dominantColor, makeDerivatives, readFile, sha256, storageUsage, writeFile } from './storage'
 
 const SUPPORTED = /^image\/(jpeg|png|webp|gif|heic|heif)$/i
 const MIN_FREE_BYTES = 30 * 1024 * 1024
+
+/**
+ * 派生图规格：
+ * - small 1200px：即使 9:16 竖图在 3x 屏两列网格（约 636 物理像素宽）下也无需放大
+ * - medium 1920px：虚化背景、预加载与兜底展示，高画质编码
+ */
+const DERIVATIVE_SPECS = {
+  small: { maxEdge: 1200, quality: 0.9 },
+  medium: { maxEdge: 1920, quality: 0.94 },
+}
+
+/** 派生资源版本：低于该版本的历史图片会在后台按原图重新生成 */
+export const DERIVED_VERSION = 2
 
 export async function collectFromDirectory(handle) {
   const out = []
@@ -34,38 +47,45 @@ function extOf(mime) {
   return map[mime] || 'img'
 }
 
+function pathsOf(hash) {
+  const base = `${hash.slice(0, 2)}/${hash}`
+  return {
+    base,
+    small: `${base}_s.webp`,
+    medium: `${base}_m.webp`,
+  }
+}
+
 async function importOne(file) {
   const buffer = await file.arrayBuffer()
   const hash = await sha256(buffer)
   if (await db.getImageByHash(hash)) return 'duplicate'
 
   const blob = new Blob([buffer], { type: file.type || 'image/jpeg' })
-  const full = await makeThumbnail(blob, 1600)
-  const small = await makeThumbnail(full.blob, 320)
-  const medium = await makeThumbnail(full.blob, 1080)
+  // 以原图为唯一来源一次生成派生图，并记录真实像素尺寸（旧版误记了压缩后的尺寸）
+  const derived = await makeDerivatives(blob, DERIVATIVE_SPECS)
 
-  const base = `${hash.slice(0, 2)}/${hash}`
+  const { base, small: smallPath, medium: mediumPath } = pathsOf(hash)
   const originalPath = `${base}.${extOf(file.type)}`
-  const smallPath = `${base}_s.webp`
-  const mediumPath = `${base}_m.webp`
 
   await writeFile(originalPath, blob)
-  await writeFile(smallPath, small.blob)
-  await writeFile(mediumPath, medium.blob)
+  await writeFile(smallPath, derived.small.blob)
+  await writeFile(mediumPath, derived.medium.blob)
 
   const candidate = await generateCaption(blob, file.name)
-  const color = await dominantColor(small.blob)
+  const color = await dominantColor(derived.small.blob)
 
   await db.addImage({
     hash,
     mime: file.type || 'image/jpeg',
-    width: full.width,
-    height: full.height,
+    width: derived.width,
+    height: derived.height,
     size: file.size,
     originalName: file.name,
     fileHandle: originalPath,
     thumbSmall: smallPath,
     thumbMedium: mediumPath,
+    derivedVersion: DERIVED_VERSION,
     caption: '',
     captionCandidate: candidate?.text ?? '',
     captionSource: candidate?.source ?? '',
@@ -80,6 +100,30 @@ async function importOne(file) {
     importedAt: Date.now(),
   })
   return 'ok'
+}
+
+/**
+ * 旧版导入的图片：派生图经过多代有损压缩（先压到 1600 再压到 320/1080），
+ * 且元数据记录的是压缩后的尺寸，导致展示发虚、网格缩略图模糊。
+ * 这里按 OPFS 中的原图重新生成高画质派生图并修正真实尺寸。
+ */
+export async function upgradeImageAssets(image) {
+  if (!image?.fileHandle) return null
+  const original = await readFile(image.fileHandle)
+  const derived = await makeDerivatives(original, DERIVATIVE_SPECS)
+  const fallback = image.hash ? pathsOf(image.hash) : null
+  const smallPath = image.thumbSmall || fallback?.small
+  const mediumPath = image.thumbMedium || fallback?.medium
+  if (!smallPath || !mediumPath) return null
+  await writeFile(smallPath, derived.small.blob)
+  await writeFile(mediumPath, derived.medium.blob)
+  return {
+    width: derived.width,
+    height: derived.height,
+    thumbSmall: smallPath,
+    thumbMedium: mediumPath,
+    derivedVersion: DERIVED_VERSION,
+  }
 }
 
 export async function importFiles(files, hooks = {}) {

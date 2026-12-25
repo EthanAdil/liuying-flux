@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { db } from '@/services/db'
-import { importFiles } from '@/services/importer'
+import { DERIVED_VERSION, importFiles, upgradeImageAssets } from '@/services/importer'
 import { buildFeed, ShuffleBag } from '@/services/recommender'
 import { rebuildIndex, search, updateIndex } from '@/services/search'
 import { deleteFile, requestPersistentStorage, storagePersisted } from '@/services/storage'
@@ -20,6 +20,10 @@ export const useAppStore = defineStore('app', () => {
   const persistState = ref('unknown') // unknown | granted | denied | unsupported
   let persistTried = false
   let initPromise = null
+  let upgradePromise = null
+  const favoriteQueues = new Map() // 同一张图片的收藏写入串行化，避免快速连点时读写乱序
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
   async function initialize() {
     if (initialized.value) return
@@ -27,6 +31,8 @@ export const useAppStore = defineStore('app', () => {
     initPromise = (async () => {
       await Promise.all([loadImages(), loadTags(), rebuildIndex()])
       initialized.value = true
+      // 后台把旧版派生图按原图重生成，不阻塞首屏
+      upgradeLegacyAssets()
     })()
     try {
       await initPromise
@@ -59,6 +65,7 @@ export const useAppStore = defineStore('app', () => {
       await loadImages()
       await rebuildIndex()
       await resetFeed()
+      upgradeLegacyAssets()
       return result
     } finally {
       loading.value = false
@@ -99,12 +106,44 @@ export const useAppStore = defineStore('app', () => {
     await loadImages()
   }
 
+  /** 串行写入收藏状态，保证快速连点时数据库最终值与界面一致 */
+  function enqueueFavorite(id, value) {
+    const prev = favoriteQueues.get(id) || Promise.resolve()
+    const task = prev
+      .catch(() => undefined)
+      .then(async () => {
+        const img = await db.getImage(id)
+        if (!img) return
+        img.isFavorite = value
+        await db.putImage(img)
+      })
+    favoriteQueues.set(id, task)
+    task
+      .finally(() => {
+        if (favoriteQueues.get(id) === task) favoriteQueues.delete(id)
+      })
+      .catch(() => undefined)
+    return task
+  }
+
   async function toggleFavorite(id) {
-    const img = await db.getImage(id)
-    if (!img) return
-    img.isFavorite = img.isFavorite ? 0 : 1
-    await db.putImage(img)
-    await loadImages()
+    const cached = images.value.find((i) => i.id === id)
+    const next = cached ? (cached.isFavorite ? 0 : 1) : null
+    // 先乐观更新内存状态，让点赞动效与图标切换在下一帧内完成，不等待 IndexedDB 往返
+    if (cached) cached.isFavorite = next
+    try {
+      if (next === null) {
+        const img = await db.getImage(id)
+        if (!img) return
+        img.isFavorite = img.isFavorite ? 0 : 1
+        await db.putImage(img)
+        return
+      }
+      await enqueueFavorite(id, next)
+    } catch (e) {
+      await loadImages().catch(() => undefined)
+      throw e
+    }
   }
 
   async function softDelete(id) {
@@ -140,16 +179,63 @@ export const useAppStore = defineStore('app', () => {
     await Promise.all([loadImages(), loadTrash()])
   }
 
-  /** 批量收藏 / 取消收藏 */
+  /** 批量收藏 / 取消收藏（同样先乐观更新，保证批量按钮动效即时响应） */
   async function setFavoriteMany(ids, value) {
-    for (const id of ids) {
-      const img = await db.getImage(id)
-      if (!img) continue
-      if (!!img.isFavorite === value) continue
-      img.isFavorite = value ? 1 : 0
-      await db.putImage(img)
+    const target = new Set(ids)
+    const flag = value ? 1 : 0
+    for (const img of images.value) {
+      if (target.has(img.id)) img.isFavorite = flag
     }
-    await loadImages()
+    try {
+      for (const id of ids) await enqueueFavorite(id, flag)
+    } catch (e) {
+      await loadImages().catch(() => undefined)
+      throw e
+    }
+  }
+
+  /**
+   * 后台升级旧版派生图：逐张读取 OPFS 原图重新生成高画质缩略图并修正真实尺寸。
+   * 导入进行中时自动让路；原图缺失或解码失败则标记版本，避免每次启动反复重试。
+   */
+  function upgradeLegacyAssets() {
+    if (upgradePromise) return upgradePromise
+    upgradePromise = (async () => {
+      const pending = images.value.filter(
+        (img) => (img.derivedVersion || 1) < DERIVED_VERSION && img.fileHandle,
+      )
+      for (const img of pending) {
+        while (loading.value) await sleep(300)
+        try {
+          const patch = await upgradeImageAssets(img)
+          if (!patch) continue
+          const row = await db.getImage(img.id)
+          if (!row) continue
+          Object.assign(row, patch)
+          await db.putImage(row)
+          const live = images.value.find((i) => i.id === img.id)
+          if (live) Object.assign(live, patch)
+        } catch {
+          const live = images.value.find((i) => i.id === img.id)
+          if (live) live.derivedVersion = DERIVED_VERSION
+          try {
+            const row = await db.getImage(img.id)
+            if (row) {
+              row.derivedVersion = DERIVED_VERSION
+              await db.putImage(row)
+            }
+          } catch {
+            /* 数据库暂不可用时保持原状 */
+          }
+        }
+        await sleep(80)
+      }
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        upgradePromise = null
+      })
+    return upgradePromise
   }
 
   /** 批量添加 / 移除某个标签 */
@@ -266,7 +352,7 @@ export const useAppStore = defineStore('app', () => {
     images, trash, tags, feed, feedMode, loading, initialized, pendingFeed, pendingSearch, persistState,
     initialize, loadImages, loadTrash, loadTags, importPicked, confirmCaption,
     toggleFavorite, setFavoriteMany, applyTagMany, softDelete, softDeleteMany,
-    restoreImage, purgeImage, ensurePersistentStorage, refreshPersistState,
+    restoreImage, purgeImage, ensurePersistentStorage, refreshPersistState, upgradeLegacyAssets,
     createTag, updateTag, deleteTag,
     setImageTags, tagsForImage, searchImages, recordEvent, resetFeed, nextImage,
     startFeedFrom, startSearchWith, consumePendingSearch, consumePendingFeed,

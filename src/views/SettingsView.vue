@@ -106,6 +106,8 @@ async function onRestore(e) {
     const r = await restoreBackup(file)
     await store.loadImages()
     await store.loadTags()
+    // 备份可能来自旧版派生资源，恢复后后台按原图升级缩略图
+    store.upgradeLegacyAssets()
     await refresh()
     show(`已恢复 ${r.images} 张图片`)
   } catch (err) {

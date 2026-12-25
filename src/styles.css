@@ -379,6 +379,7 @@ button.chip:active { transform: scale(0.97); }
   max-width: 560px;
   max-height: 88vh;
   overflow-y: auto;
+  overflow-x: hidden;
   background: var(--surface);
   border: 1px solid var(--line);
   border-bottom: none;

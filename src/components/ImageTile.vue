@@ -10,7 +10,9 @@ const props = defineProps({
 })
 
 const path = toRef(props.image, 'thumbSmall')
-const { url } = useImageUrl(path)
+// 后台重生成旧图缩略图后版本号递增，触发重新读取最新文件
+const revision = toRef(props.image, 'derivedVersion')
+const { url } = useImageUrl(path, revision)
 const label = computed(() => props.image.caption || props.image.originalName)
 </script>
 

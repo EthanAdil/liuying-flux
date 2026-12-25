@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useImageUrl } from '@/composables/useImageUrl'
 import AppIcon from '@/components/AppIcon.vue'
+import LikeHeart from '@/components/LikeHeart.vue'
 
 const props = defineProps({
   image: { type: Object, required: true },
@@ -16,7 +17,8 @@ const editing = ref(props.startEditing)
 const draft = ref(props.image.caption || props.image.captionCandidate || '')
 const tagSection = ref(null)
 const thumbPath = computed(() => props.image.thumbSmall)
-const { url } = useImageUrl(thumbPath)
+const thumbRevision = computed(() => props.image.derivedVersion || 0)
+const { url } = useImageUrl(thumbPath, thumbRevision)
 
 onMounted(() => {
   if (props.focus === 'tags') {
@@ -69,15 +71,15 @@ function fmtSize(bytes) {
           <span class="file-name">{{ image.originalName }}</span>
           <span class="file-sub">{{ image.width }}×{{ image.height }} · {{ fmtSize(image.size) }}</span>
         </div>
-        <button
+        <LikeHeart
           class="icon-btn"
           :class="{ on: image.isFavorite }"
+          :active="!!image.isFavorite"
+          :size="18"
           :title="image.isFavorite ? '取消喜欢' : '喜欢'"
           aria-label="喜欢"
-          @click="emit('toggleFav')"
-        >
-          <AppIcon :name="image.isFavorite ? 'heartFill' : 'heart'" :size="18" />
-        </button>
+          @toggle="emit('toggleFav')"
+        />
       </div>
 
       <div class="sheet-section">

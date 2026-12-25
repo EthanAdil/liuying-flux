@@ -6,6 +6,7 @@ import { useImageUrl } from '@/composables/useImageUrl'
 import { collectFromDirectory } from '@/services/importer'
 import ImageTile from '@/components/ImageTile.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import LikeHeart from '@/components/LikeHeart.vue'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 
 const store = useAppStore()
@@ -219,13 +220,20 @@ function onTileClick(img) {
 }
 
 const confirmBatchDelete = ref(false)
+const batchAllFav = computed(() => {
+  const selected = store.images.filter((i) => selectedSet.value.has(i.id))
+  return selected.length > 0 && selected.every((i) => i.isFavorite)
+})
 
 async function batchFavorite() {
   if (!selectedIds.value.length) return
-  const selected = store.images.filter((i) => selectedSet.value.has(i.id))
-  const allFav = selected.length > 0 && selected.every((i) => i.isFavorite)
-  await store.setFavoriteMany(selectedIds.value, !allFav)
-  show(allFav ? '已取消收藏' : '已收藏所选图片')
+  const allFav = batchAllFav.value
+  try {
+    await store.setFavoriteMany(selectedIds.value, !allFav)
+    show(allFav ? '已取消收藏' : '已收藏所选图片')
+  } catch (e) {
+    show(e instanceof Error ? e.message : '操作失败')
+  }
 }
 
 const showBatchTags = ref(false)
@@ -266,7 +274,10 @@ const activeTags = ref([])
 const draft = ref('')
 const confirmAction = ref('') // '' | 'trash' | 'purge'
 const isTrashActive = computed(() => !!active.value?.isDeleted)
-const activePath = computed(() => active.value?.thumbMedium ?? '')
+// 管理弹层预览直接读取原图，避免二次压缩发虚
+const activePath = computed(
+  () => active.value?.fileHandle || active.value?.thumbMedium || '',
+)
 const { url: activeUrl } = useImageUrl(activePath)
 
 function findImage(id) {
@@ -294,8 +305,12 @@ async function saveCaption() {
 
 async function toggleFav() {
   if (!active.value) return
-  await store.toggleFavorite(active.value.id)
-  active.value = findImage(active.value.id)
+  try {
+    await store.toggleFavorite(active.value.id)
+    active.value = findImage(active.value.id)
+  } catch (e) {
+    show(e instanceof Error ? e.message : '操作失败')
+  }
 }
 
 async function toggleTag(tagId) {
@@ -534,10 +549,15 @@ onBeforeUnmount(() => {
           <span class="batch-count">已选 {{ selectedIds.length }}</span>
         </div>
         <div class="batch-right">
-          <button class="batch-btn" :disabled="!selectedIds.length" @click="batchFavorite">
-            <AppIcon name="heart" :size="18" />
+          <LikeHeart
+            class="batch-btn"
+            :active="batchAllFav"
+            :size="18"
+            :disabled="!selectedIds.length"
+            @toggle="batchFavorite"
+          >
             <span>收藏</span>
-          </button>
+          </LikeHeart>
           <button class="batch-btn" :disabled="!selectedIds.length" @click="openBatchTags">
             <AppIcon name="tag" :size="18" />
             <span>标签</span>
@@ -598,10 +618,14 @@ onBeforeUnmount(() => {
           <textarea v-model="draft" rows="3" placeholder="写点配文…"></textarea>
           <div class="row wrap" style="margin-top: 8px">
             <button class="btn sm" @click="saveCaption">保存配文</button>
-            <button class="btn sm ghost" @click="toggleFav">
-              <AppIcon :name="active.isFavorite ? 'heartFill' : 'heart'" :size="15" />
+            <LikeHeart
+              class="btn sm ghost"
+              :active="!!active.isFavorite"
+              :size="15"
+              @toggle="toggleFav"
+            >
               {{ active.isFavorite ? '已喜欢' : '喜欢' }}
-            </button>
+            </LikeHeart>
             <span v-if="active.captionStatus === 'candidate'" class="candidate-tip">候选配文待确认</span>
           </div>
 

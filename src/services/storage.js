@@ -52,21 +52,100 @@ export async function sha256(data) {
     .join('')
 }
 
-export async function makeThumbnail(blob, maxEdge) {
-  const bitmap = await createImageBitmap(blob)
-  const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height))
-  const w = Math.max(1, Math.round(bitmap.width * scale))
-  const h = Math.max(1, Math.round(bitmap.height * scale))
+/** 解码原图（显式按 EXIF 方向解码，兼容不支持该选项的旧浏览器） */
+async function decodeImage(blob) {
+  try {
+    return await createImageBitmap(blob, { imageOrientation: 'from-image' })
+  } catch {
+    try {
+      return await createImageBitmap(blob)
+    } catch {
+      throw new Error('图片无法解码（格式不受支持或文件已损坏）')
+    }
+  }
+}
+
+function createCanvas(width, height) {
   const canvas = document.createElement('canvas')
-  canvas.width = w
-  canvas.height = h
-  const ctx = canvas.getContext('2d')
-  ctx.drawImage(bitmap, 0, 0, w, h)
-  bitmap.close()
-  const out = await new Promise((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('缩略图生成失败'))), 'image/webp', 0.82)
+  canvas.width = width
+  canvas.height = height
+  return canvas
+}
+
+function drawSmooth(ctx, source, sw, sh, dw, dh) {
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(source, 0, 0, sw, sh, 0, 0, dw, dh)
+}
+
+/**
+ * 按目标尺寸平滑缩放：大比例缩小时逐级折半绘制，
+ * 避免浏览器单次双线性采样造成的发虚、锯齿与细节丢失。
+ */
+function renderScaled(source, targetW, targetH) {
+  let current = source
+  let curW = source.width
+  let curH = source.height
+  let temp = null
+  while (curW >= targetW * 2 && curH >= targetH * 2) {
+    const nextW = Math.max(targetW, Math.round(curW / 2))
+    const nextH = Math.max(targetH, Math.round(curH / 2))
+    const step = createCanvas(nextW, nextH)
+    drawSmooth(step.getContext('2d'), current, curW, curH, nextW, nextH)
+    if (temp) {
+      temp.width = 0
+      temp.height = 0
+    }
+    temp = step
+    current = step
+    curW = nextW
+    curH = nextH
+  }
+  const out = createCanvas(targetW, targetH)
+  drawSmooth(out.getContext('2d'), current, curW, curH, targetW, targetH)
+  if (temp) {
+    temp.width = 0
+    temp.height = 0
+  }
+  return out
+}
+
+function encodeCanvas(canvas, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('图片编码失败'))),
+      'image/webp',
+      quality,
+    )
   })
-  return { blob: out, width: w, height: h }
+}
+
+/**
+ * 从原图一次性生成多档派生图（按长边限制，不放大），并返回原图真实像素尺寸。
+ * - 以原图为唯一来源，避免「原图 → 1600 → 320/1080」多代有损压缩叠加导致的发虚与色偏
+ * - 统一输出高画质 WebP；原图本身不超过目标尺寸时仅做一次高质量编码，不放大
+ * - specs: { [key]: { maxEdge, quality } }
+ */
+export async function makeDerivatives(blob, specs) {
+  const bitmap = await decodeImage(blob)
+  const width = bitmap.width
+  const height = bitmap.height
+  const result = { width, height }
+  try {
+    for (const [key, spec] of Object.entries(specs)) {
+      const scale = Math.min(1, spec.maxEdge / Math.max(width, height))
+      const targetW = Math.max(1, Math.round(width * scale))
+      const targetH = Math.max(1, Math.round(height * scale))
+      const canvas = renderScaled(bitmap, targetW, targetH)
+      const encoded = await encodeCanvas(canvas, spec.quality)
+      canvas.width = 0
+      canvas.height = 0
+      result[key] = { blob: encoded, width: targetW, height: targetH }
+    }
+  } finally {
+    bitmap.close?.()
+  }
+  return result
 }
 
 export async function dominantColor(blob) {
