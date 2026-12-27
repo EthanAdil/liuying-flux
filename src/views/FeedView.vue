@@ -262,7 +262,7 @@ watch(() => store.images.length, async () => {
     <template v-if="activeImage">
       <!-- 同图虚化层铺底：图片按 contain 完整展示，两侧留白不再空洞 -->
       <img v-if="blurUrl" :src="blurUrl" class="photo-blur" alt="" aria-hidden="true" draggable="false" />
-      <!-- 原图直出 + 缩放舞台：双指捏合 / 滚轮缩放 1x-5x、拖拽平移、边界回弹 -->
+      <!-- 原图直出 + 缩放舞台：双指捏合 / 滚轮缩放 0.5x-10x、拖拽平移、边界回弹 -->
       <ZoomableImage
         v-if="url"
         :src="url"

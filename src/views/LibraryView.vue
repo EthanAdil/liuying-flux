@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { useImageUrl } from '@/composables/useImageUrl'
-import { collectFromDirectory } from '@/services/importer'
+import { collectFromDirectory, isSupportedImage } from '@/services/importer'
 import ImageTile from '@/components/ImageTile.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import LikeHeart from '@/components/LikeHeart.vue'
@@ -14,7 +14,15 @@ const { show } = useToast()
 
 // 能力检测：移动端 webkitdirectory 不可用（Android Chrome 选目录会退化为单文件甚至崩溃，
 // iOS 无效），showDirectoryPicker 在移动端也抛 NotSupportedError。
-const isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent)
+const ua = navigator.userAgent
+const isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(ua)
+const isAndroid = /Android/i.test(ua)
+// Android 14+ Chromium 会把 accept="image/*" 直接送进系统照片选择器；若缺少相册权限，
+// 在桌面版（WebAPK）中点击可能毫无反应。附加一个非图片 MIME 可退回通用选择器
+// （相册 + 文件管理器），仅在 Android Chromium 上启用，避免污染桌面端与 Safari/Firefox。
+const isAndroidChromium =
+  isAndroid && /Chrome|Chromium|Edg/i.test(ua) && !/Firefox|FxiOS/i.test(ua)
+const photoAccept = isAndroidChromium ? 'image/*,dummy/allowAndroidCamera' : 'image/*'
 const useDirPicker = typeof navigator.showDirectoryPicker === 'function'
 
 const isStandalone =
@@ -24,26 +32,56 @@ const isStandalone =
       window.matchMedia(`(display-mode: ${mode})`).matches,
   ) || window.navigator.standalone === true
 
-const fileInput = ref(null)
 const folderInput = ref(null)
 const pickerStuck = ref(false)
 let pickerTimer = 0
+let activeInput = null
 
 function clearPickerTimer() {
   if (pickerTimer) clearTimeout(pickerTimer)
   pickerTimer = 0
 }
 
-function pickFiles() {
+/**
+ * 在用户手势的同步调用栈里动态创建并点击 input，避免 PWA 因手势过期静默拦截。
+ * - photos：通用选择器（Android Chromium 用非图片 MIME 绕过照片选择器权限分支）
+ * - files：完全不带 accept，走系统文件管理器，不依赖「照片和视频」权限
+ * - camera：显式 capture，直接拍照
+ */
+function pickImages(mode = 'photos') {
   if (store.loading) return
+  activeInput?.remove()
   pickerStuck.value = false
-  // 在用户手势中同步调用原生 input 的 click()，不依赖 label 转发或隐藏元素的合成点击
-  fileInput.value?.click()
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.multiple = mode !== 'camera'
+  if (mode === 'camera') {
+    input.accept = 'image/*'
+    input.capture = 'environment'
+  } else if (mode === 'photos') {
+    input.accept = photoAccept
+  }
+  input.style.cssText = 'display:none'
+  input.addEventListener(
+    'change',
+    () => {
+      clearPickerTimer()
+      const files = Array.from(input.files || [])
+      input.remove()
+      if (activeInput === input) activeInput = null
+      if (files.length) runImport(files)
+    },
+    { once: true },
+  )
+  document.body.appendChild(input)
+  activeInput = input
+  input.click()
   clearPickerTimer()
-  if (!isMobile && !isStandalone) return
-  pickerTimer = setTimeout(() => {
-    if (!document.hidden) pickerStuck.value = true
-  }, 3000)
+  if (isMobile || isStandalone) {
+    pickerTimer = setTimeout(() => {
+      if (!document.hidden) pickerStuck.value = true
+    }, 3000)
+  }
 }
 
 function pickFolder() {
@@ -113,12 +151,6 @@ function cancelImport() {
   show('正在停止导入…')
 }
 
-async function onFiles(e) {
-  const files = Array.from(e.target.files || [])
-  e.target.value = ''
-  await runImport(files)
-}
-
 async function onDirectory(e) {
   const files = Array.from(e.target.files || [])
   e.target.value = ''
@@ -141,7 +173,7 @@ async function grantDirectory() {
 
 function onDrop(e) {
   dragging.value = false
-  const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'))
+  const files = Array.from(e.dataTransfer?.files || []).filter(isSupportedImage)
   if (files.length) runImport(files)
 }
 
@@ -151,7 +183,7 @@ function onDragLeave(e) {
 
 function onPaste(e) {
   if (document.activeElement?.tagName === 'TEXTAREA' || document.activeElement?.tagName === 'INPUT') return
-  const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'))
+  const files = Array.from(e.clipboardData?.files || []).filter(isSupportedImage)
   if (files.length) {
     e.preventDefault()
     runImport(files)
@@ -424,16 +456,16 @@ onBeforeUnmount(() => {
         class="import-main"
         role="button"
         tabindex="0"
-        @click="pickFiles"
-        @keydown.enter="pickFiles"
-        @keydown.space.prevent="pickFiles"
+        @click="pickImages('photos')"
+        @keydown.enter="pickImages('photos')"
+        @keydown.space.prevent="pickImages('photos')"
       >
         <span class="import-icon"><AppIcon name="imagePlus" :size="26" /></span>
         <div class="import-text">
           <h3>{{ store.loading ? '导入中…' : '导入图片' }}</h3>
           <p>点击选择 · 拖拽到这里 · 桌面端支持 Ctrl+V 粘贴</p>
         </div>
-        <button class="btn" :disabled="store.loading" @click.stop="pickFiles">选择图片</button>
+        <button class="btn" :disabled="store.loading" @click.stop="pickImages('photos')">选择图片</button>
       </div>
 
       <div class="import-foot">
@@ -441,18 +473,18 @@ onBeforeUnmount(() => {
           <AppIcon name="folder" :size="15" />
           选择文件夹
         </button>
+        <button
+          v-else
+          class="link-btn"
+          :disabled="store.loading"
+          @click="pickImages('files')"
+        >
+          <AppIcon name="folder" :size="15" />
+          文件管理器选图
+        </button>
         <span class="foot-note">图片只保存在本机浏览器，不会上传</span>
       </div>
 
-      <input
-        ref="fileInput"
-        class="file-input"
-        type="file"
-        accept="image/*"
-        multiple
-        :disabled="store.loading"
-        @change="onFiles"
-      />
       <input
         v-if="!useDirPicker && !isMobile"
         ref="folderInput"
@@ -491,8 +523,16 @@ onBeforeUnmount(() => {
       </div>
 
       <p v-if="pickerStuck" class="warn">
-        点击后没有弹出选择文件窗口：当前浏览器 / 桌面版可能缺少相册、媒体权限。桌面版请长按桌面图标 →
-        应用信息 → 权限，允许「照片和视频」后重试；也可改用 Chrome / Edge 打开本站导入
+        点击后没有弹出选择窗口：当前桌面版可能缺少「照片和视频」权限。可直接用下面任一方式导入：
+        <span class="warn-actions">
+          <button class="link-btn" :disabled="store.loading" @click="pickImages('files')">
+            从文件管理器选图（无需相册权限）
+          </button>
+          <button class="link-btn" :disabled="store.loading" @click="pickImages('camera')">
+            拍照导入
+          </button>
+        </span>
+        也可长按桌面图标 → 应用信息 → 权限，允许「照片和视频」后重试；或改用 Chrome / Edge 打开本站导入
         （数据只保存在对应浏览器内）。
       </p>
     </div>
@@ -777,6 +817,9 @@ onBeforeUnmount(() => {
   background: rgba(255, 176, 32, 0.1);
   border: 1px solid rgba(255, 176, 32, 0.35);
 }
+.warn-actions { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 6px 0; }
+.warn .link-btn { color: #ffcf7a; font-size: 12px; text-decoration: underline; }
+.warn .link-btn:disabled { opacity: 0.5; }
 
 /* 筛选 */
 .filter-row { margin: 2px 0 12px; }

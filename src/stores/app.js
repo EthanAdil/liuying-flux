@@ -333,12 +333,13 @@ export const useAppStore = defineStore('app', () => {
     return p
   }
 
-  /** FeedView 消费 pending：返回首张 ID，无则 null */
+  /** FeedView 消费 pending：按结果集原顺序返回所选 ID，无则 null */
   function consumePendingFeed() {
     const p = pendingFeed.value
     if (!p) return null
     pendingFeed.value = null
-    bag.value = new ShuffleBag(p.ids)
+    // 必须保序：若走洗牌袋，startIndex 会指向随机图片而非用户点击的那张
+    bag.value = new ShuffleBag(p.ids, { ordered: true })
     feed.value = []
     let first = null
     for (let i = 0; i <= p.startIndex; i++) {

@@ -6,7 +6,7 @@ import { useTapGesture } from '@/composables/useTapGesture'
 
 /**
  * 图片展示舞台：仅作为手势协调器，把三项能力解耦组合
- * - 缩放：useImageZoom（滚轮 / 双指捏合 / 拖拽平移 / 边界回弹，0.5x~3x）
+ * - 缩放：useImageZoom（滚轮 / 双指捏合 / 拖拽平移 / 边界回弹，0.5x~10x）
  * - 上下滑动切图：useVerticalSwipe（阈值 10px，仅 1:1 原始比例可用）
  * - 单击 / 双击：useTapGesture
  * 互斥调控：非 1:1 缩放比例时禁用上下滑动切图；回到 1:1 自动恢复
@@ -26,7 +26,7 @@ const props = defineProps({
   doubleTapAction: { type: String, default: 'zoom' },
   tapDelay: { type: Number, default: 260 },
   minScale: { type: Number, default: 0.5 },
-  maxScale: { type: Number, default: 3 },
+  maxScale: { type: Number, default: 10 },
   referrerPolicy: { type: String, default: 'no-referrer' },
 })
 const emit = defineEmits(['tap', 'double-tap', 'swipe'])

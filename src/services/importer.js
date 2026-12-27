@@ -3,7 +3,31 @@ import { generateCaption, readTakenAt } from './captioner'
 import { dominantColor, makeDerivatives, readFile, sha256, storageUsage, writeFile } from './storage'
 
 const SUPPORTED = /^image\/(jpeg|png|webp|gif|heic|heif)$/i
+const EXT_MIME = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+}
 const MIN_FREE_BYTES = 30 * 1024 * 1024
+
+/** 通用文件选择器（绕过 Android 相册权限）可能返回空 type，用扩展名兜底识别图片 */
+export function isSupportedImage(file) {
+  if (!file) return false
+  if (SUPPORTED.test(file.type)) return true
+  if (file.type) return false
+  const ext = (file.name?.split('.').pop() || '').toLowerCase()
+  return !!EXT_MIME[ext]
+}
+
+function mimeOf(file) {
+  if (SUPPORTED.test(file.type)) return file.type
+  const ext = (file.name?.split('.').pop() || '').toLowerCase()
+  return EXT_MIME[ext] || file.type || 'image/jpeg'
+}
 
 /**
  * 派生图规格：
@@ -27,7 +51,7 @@ export async function collectFromDirectory(handle) {
         await walk(entry, path)
       } else {
         const file = await entry.getFile()
-        if (SUPPORTED.test(file.type)) out.push({ file, path })
+        if (isSupportedImage(file)) out.push({ file, path })
       }
     }
   }
@@ -61,7 +85,8 @@ async function importOne(file) {
   const hash = await sha256(buffer)
   if (await db.getImageByHash(hash)) return 'duplicate'
 
-  const blob = new Blob([buffer], { type: file.type || 'image/jpeg' })
+  const mime = mimeOf(file)
+  const blob = new Blob([buffer], { type: mime })
   // 以原图为唯一来源一次生成派生图，并记录真实像素尺寸（旧版误记了压缩后的尺寸）
   const derived = await makeDerivatives(blob, DERIVATIVE_SPECS)
 
@@ -77,7 +102,7 @@ async function importOne(file) {
 
   await db.addImage({
     hash,
-    mime: file.type || 'image/jpeg',
+    mime,
     width: derived.width,
     height: derived.height,
     size: file.size,
@@ -147,7 +172,7 @@ export async function importFiles(files, hooks = {}) {
       duplicated: result.duplicated,
       failed: result.failed,
     })
-    if (!SUPPORTED.test(file.type)) {
+    if (!isSupportedImage(file)) {
       result.failed++
       result.errors.push(`${file.name}: 不支持的格式`)
       continue

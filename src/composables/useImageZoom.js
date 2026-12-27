@@ -3,12 +3,12 @@ import { computed, ref, toValue } from 'vue'
 /**
  * 图片缩放模块（与上下滑动切图逻辑完全独立）
  * - 负责缩放/平移状态、边界计算、滚轮缩放、双指捏合、拖拽平移与回弹
- * - 缩放范围 0.5x ~ 3x；接近 1:1 自动吸附，回到 1:1 后居中复位
+ * - 缩放范围 0.5x ~ 10x；接近 1:1 自动吸附，回到 1:1 后居中复位
  * - 不处理滑动切图与点击判定，由 ZoomableImage 协调器做互斥调度
  */
 export const ORIGINAL_SCALE = 1
 export const MIN_SCALE = 0.5
-export const MAX_SCALE = 3
+export const MAX_SCALE = 10
 export const SCALE_EPSILON = 0.01 // 判定是否处于原始 1:1 比例的容差
 const SNAP_EPSILON = 0.08 // 松手/滚轮接近 1:1 时的吸附范围
 const ZOOM_ANIM_MS = 340
