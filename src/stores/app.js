@@ -6,12 +6,21 @@ import { buildFeed, ShuffleBag } from '@/services/recommender'
 import { rebuildIndex, search, updateIndex } from '@/services/search'
 import { deleteFile, requestPersistentStorage, storagePersisted } from '@/services/storage'
 
+const FEED_MODE_KEY = 'flux.feed.mode'
+function readFeedMode() {
+  try {
+    return localStorage.getItem(FEED_MODE_KEY) === 'personal' ? 'personal' : 'random'
+  } catch {
+    return 'random'
+  }
+}
+
 export const useAppStore = defineStore('app', () => {
   const images = ref([])
   const trash = ref([])
   const tags = ref([])
   const feed = ref([])
-  const feedMode = ref('random')
+  const feedMode = ref(readFeedMode())
   const bag = ref(null)
   const loading = ref(false)
   const initialized = ref(false)
@@ -112,10 +121,7 @@ export const useAppStore = defineStore('app', () => {
     const task = prev
       .catch(() => undefined)
       .then(async () => {
-        const img = await db.getImage(id)
-        if (!img) return
-        img.isFavorite = value
-        await db.putImage(img)
+        await db.setFavoriteWithEvent(id, value, Date.now())
       })
     favoriteQueues.set(id, task)
     task
@@ -135,8 +141,7 @@ export const useAppStore = defineStore('app', () => {
       if (next === null) {
         const img = await db.getImage(id)
         if (!img) return
-        img.isFavorite = img.isFavorite ? 0 : 1
-        await db.putImage(img)
+        await enqueueFavorite(id, img.isFavorite ? 0 : 1)
         return
       }
       await enqueueFavorite(id, next)
@@ -144,6 +149,11 @@ export const useAppStore = defineStore('app', () => {
       await loadImages().catch(() => undefined)
       throw e
     }
+  }
+
+  /** 删除/恢复图片后同步当前刷图队列，避免切到已删除图片 */
+  function syncBag() {
+    bag.value?.removeDeleted(images.value.map((i) => i.id))
   }
 
   async function softDelete(id) {
@@ -154,6 +164,7 @@ export const useAppStore = defineStore('app', () => {
     await db.putImage(img)
     await updateIndex(img)
     await Promise.all([loadImages(), loadTrash()])
+    syncBag()
   }
 
   async function restoreImage(id) {
@@ -164,6 +175,7 @@ export const useAppStore = defineStore('app', () => {
     await db.putImage(img)
     await updateIndex(img)
     await Promise.all([loadImages(), loadTrash()])
+    syncBag()
   }
 
   /** 彻底删除：移除元数据、标签关联、浏览事件与 OPFS 中的原图/缩略图 */
@@ -177,6 +189,7 @@ export const useAppStore = defineStore('app', () => {
     await db.deleteImageRelations(id)
     await updateIndex({ ...img, isDeleted: 1 })
     await Promise.all([loadImages(), loadTrash()])
+    syncBag()
   }
 
   /** 批量收藏 / 取消收藏（同样先乐观更新，保证批量按钮动效即时响应） */
@@ -260,6 +273,7 @@ export const useAppStore = defineStore('app', () => {
       await updateIndex(img)
     }
     await Promise.all([loadImages(), loadTrash()])
+    syncBag()
   }
 
   async function createTag(name, color = '#ff3b5c', category = '') {
@@ -291,18 +305,16 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function recordEvent(ev) {
-    await db.addEvent({ ...ev, createdAt: Date.now() })
-    if (ev.type === 'like') await toggleFavorite(ev.imageId)
-    const img = await db.getImage(ev.imageId)
-    if (img) {
-      img.viewCount++
-      img.lastViewedAt = Date.now()
-      await db.putImage(img)
-    }
+    await db.recordViewEvent({ ...ev, createdAt: Date.now() })
   }
 
   async function resetFeed(mode = feedMode.value) {
     feedMode.value = mode
+    try {
+      localStorage.setItem(FEED_MODE_KEY, mode === 'personal' ? 'personal' : 'random')
+    } catch {
+      /* 忽略隐私模式下的存储失败 */
+    }
     const ids = await buildFeed(mode)
     // 个性模式需保留打分排序（保序队列）；随机模式仍由 ShuffleBag 洗牌
     bag.value = new ShuffleBag(ids.length ? ids : images.value.map((i) => i.id), {

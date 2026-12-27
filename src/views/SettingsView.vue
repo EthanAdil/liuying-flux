@@ -7,6 +7,7 @@ import { useCriticalTask } from '@/composables/useCriticalTask'
 import { storageUsage } from '@/services/storage'
 import { downloadBackup, restoreBackup } from '@/services/backup'
 import { db } from '@/services/db'
+import { rebuildIndex } from '@/services/search'
 import { BUILD_SHORT } from '@/services/version'
 import AppIcon from '@/components/AppIcon.vue'
 
@@ -106,6 +107,8 @@ async function onRestore(e) {
     const r = await restoreBackup(file)
     await store.loadImages()
     await store.loadTags()
+    await rebuildIndex()
+    await store.resetFeed()
     // 备份可能来自旧版派生资源，恢复后后台按原图升级缩略图
     store.upgradeLegacyAssets()
     await refresh()

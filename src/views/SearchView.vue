@@ -95,7 +95,7 @@ onBeforeUnmount(() => clearTimeout(timer))
     <div class="search-panel">
       <div class="search-box">
         <AppIcon name="search" :size="18" />
-        <input v-model="query" placeholder="搜索配文 / 文件名 / 标签" enterkeyhint="search" />
+        <input v-model="query" placeholder="搜索配文 / 文件名" enterkeyhint="search" />
         <button v-if="query" class="clear" aria-label="清空" @click="query = ''">
           <AppIcon name="close" :size="14" />
         </button>

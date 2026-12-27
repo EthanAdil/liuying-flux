@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check:archive": "node scripts/check-archive.mjs",
+    "audit:archive": "node scripts/check-archive.mjs --audit"
   },
   "dependencies": {
     "exifr": "^7.1.3",

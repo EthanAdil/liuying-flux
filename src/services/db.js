@@ -94,18 +94,52 @@ export const db = {
     const tx = d.transaction('imageTags', 'readwrite')
     const store = tx.objectStore('imageTags')
     const existing = await store.index('imageId').getAllKeys(imageId)
-    const wanted = new Set(tagIds.map((t) => [imageId, t]))
+    const wanted = new Set(tagIds)
+    const existingIds = new Set(existing.map((key) => key[1]))
     for (const key of existing) {
-      if (!wanted.has(key)) await store.delete(key)
+      if (!wanted.has(key[1])) await store.delete(key)
     }
-    for (const key of wanted) {
-      await store.put({ imageId: key[0], tagId: key[1], source: 'manual' })
+    for (const tagId of wanted) {
+      if (!existingIds.has(tagId)) await store.put({ imageId, tagId, source: 'manual' })
     }
     await tx.done
   },
 
   async addEvent(event) {
     await (await getDB()).add('events', event)
+  },
+  /** 写浏览事件并同步 viewCount/lastViewedAt，避免多次事务往返与状态不一致 */
+  async recordViewEvent(event) {
+    const d = await getDB()
+    const tx = d.transaction(['events', 'images'], 'readwrite')
+    const eventId = await tx.objectStore('events').add(event)
+    const img = await tx.objectStore('images').get(event.imageId)
+    if (img) {
+      img.viewCount = (img.viewCount || 0) + 1
+      img.lastViewedAt = event.createdAt
+      await tx.objectStore('images').put(img)
+    }
+    await tx.done
+    return eventId
+  },
+  /** 收藏写入与首次收藏的 like 事件在同一事务内完成，避免重复或漏记正向反馈 */
+  async setFavoriteWithEvent(id, value, now) {
+    const d = await getDB()
+    const tx = d.transaction(['images', 'events'], 'readwrite')
+    const imgStore = tx.objectStore('images')
+    const img = await imgStore.get(id)
+    if (!img) {
+      await tx.done
+      return false
+    }
+    const wasFavorite = !!img.isFavorite
+    img.isFavorite = value
+    await imgStore.put(img)
+    if (value === 1 && !wasFavorite) {
+      await tx.objectStore('events').add({ imageId: id, type: 'like', createdAt: now })
+    }
+    await tx.done
+    return true
   },
   async allEvents() {
     return (await getDB()).getAll('events')

@@ -14,6 +14,31 @@ const DEFAULTS = {
   wRecent: 0.8, // 近期浏览惩罚权重
 }
 
+// rec.* 覆盖值的安全区间，防止异常配置导致采样退化或卡死
+const BOUNDS = {
+  epsilon: [0, 1],
+  cooldownWindow: [1, 1000],
+  maxConsecutiveTag: [1, 20],
+  topK: [1, 100],
+  temperature: [0.05, 5],
+  halfLifeDays: [0.1, 3650],
+  wAffinity: [0, 10],
+  wContent: [0, 10],
+  wFreshness: [0, 10],
+  wRecent: [0, 10],
+}
+
+function clampSettings(raw) {
+  const out = { ...DEFAULTS }
+  for (const [key, [min, max]] of Object.entries(BOUNDS)) {
+    const v = raw[key]
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      out[key] = Math.min(max, Math.max(min, v))
+    }
+  }
+  return out
+}
+
 function shuffle(arr) {
   const a = [...arr]
   for (let i = a.length - 1; i > 0; i--) {
@@ -62,18 +87,25 @@ export class ShuffleBag {
     this.source = ids
     this.refill()
   }
+
+  /** 剔除已删除图片，保持剩余取用顺序与已展示队列不变 */
+  removeDeleted(liveIds) {
+    const live = new Set(liveIds)
+    this.source = this.source.filter((id) => live.has(id))
+    this.bag = this.bag.filter((id) => live.has(id))
+  }
 }
 
 async function loadSettings() {
-  const out = { ...DEFAULTS }
+  const raw = {}
   const rows = await (await getDB()).getAll('settings')
   for (const row of rows) {
     const key = String(row.key).startsWith('rec.') ? row.key.slice(4) : null
-    if (key && key in out && typeof row.value === 'number' && Number.isFinite(row.value)) {
-      out[key] = row.value
+    if (key && key in DEFAULTS && typeof row.value === 'number' && Number.isFinite(row.value)) {
+      raw[key] = row.value
     }
   }
-  return out
+  return clampSettings(raw)
 }
 
 // 由事件 + 收藏构建标签偏好画像：停留越久越正、skip 为负、like/favorite 强正，随时间衰减
@@ -101,9 +133,13 @@ function buildProfile(events, images, tagsByImage, now, halfLifeDays) {
     for (const t of tags) add(t, w / tags.length)
   }
 
-  // 收藏作为强正向信号（覆盖事件缺失的历史数据）
+  // 兜底仅补偿无 like/favorite 事件的历史收藏，避免与事件重复计分
+  const likedInEvents = new Set()
+  for (const ev of events) {
+    if (ev.type === 'like' || ev.type === 'favorite') likedInEvents.add(ev.imageId)
+  }
   for (const img of images) {
-    if (!img.isFavorite) continue
+    if (!img.isFavorite || likedInEvents.has(img.id)) continue
     const tags = tagsByImage.get(img.id) || []
     if (!tags.length) continue
     for (const t of tags) add(t, 1.5 / tags.length)
@@ -111,7 +147,7 @@ function buildProfile(events, images, tagsByImage, now, halfLifeDays) {
   return affinity
 }
 
-// 近期喜欢的图片标签分布，用于内容相似
+// 近期喜欢的图片标签分布，用于内容相似；优先使用收藏事件时间，无事件的历史收藏回退到最后浏览/导入时间
 function buildLikedTags(events, images, tagsByImage, limit = 12) {
   const likedAt = new Map()
   for (const ev of events) {
@@ -120,8 +156,8 @@ function buildLikedTags(events, images, tagsByImage, limit = 12) {
     }
   }
   for (const img of images) {
-    if (img.isFavorite) {
-      likedAt.set(img.id, Math.max(likedAt.get(img.id) || 0, img.lastViewedAt || img.importedAt || 0))
+    if (img.isFavorite && !likedAt.has(img.id)) {
+      likedAt.set(img.id, img.lastViewedAt || img.importedAt || 0)
     }
   }
   const recent = [...likedAt.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit)
@@ -203,7 +239,7 @@ export async function buildFeed(mode, options = {}) {
   const ids = usable.map((i) => i.id)
   if (mode !== 'personal' || ids.length < 2) return shuffle(ids)
 
-  const cfg = { ...(await loadSettings()), ...(options.settings || {}) }
+  const cfg = clampSettings({ ...(await loadSettings()), ...(options.settings || {}) })
   const [events, tagRows] = await Promise.all([db.allEvents(), (await getDB()).getAll('imageTags')])
   const tagsByImage = new Map()
   for (const row of tagRows) {

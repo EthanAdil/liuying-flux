@@ -41,7 +41,8 @@ const blurPath = computed(
 const { url } = useImageUrl(activePath)
 const { url: blurUrl } = useImageUrl(blurPath)
 
-const total = computed(() => store.images.length)
+// 进度以当前刷图队列为准（检索跳转时队列是结果集，而非全库图片）
+const total = computed(() => store.bag?.source?.length || store.images.length)
 const position = computed(() => store.feed.indexOf(activeId.value ?? -1) + 1)
 const feedModeLabel = computed(() => (store.feedMode === 'personal' ? '个性推荐' : '随机刷图'))
 const enteredAt = ref(Date.now())
@@ -83,12 +84,15 @@ const preloadPaths = computed(() => {
   return Array.from(new Set(out.filter(Boolean)))
 })
 
+let tagSeq = 0
 async function loadTags() {
+  const my = ++tagSeq
   if (activeId.value == null) {
     activeTags.value = []
     return
   }
-  activeTags.value = await store.tagsForImage(activeId.value)
+  const ids = await store.tagsForImage(activeId.value)
+  if (my === tagSeq) activeTags.value = ids
 }
 
 function dismissHint() {
@@ -110,38 +114,46 @@ function closeSheet() {
   sheetFocus.value = ''
 }
 
+const advancing = ref(false)
 async function advance() {
-  dismissHint()
-  closeSheet()
-  navDir.value = 'next'
-  if (activeId.value != null) {
+  // 防止快速连按/连滑并发记录同一张图或跳过中间图片
+  if (advancing.value) return
+  advancing.value = true
+  try {
+    dismissHint()
+    closeSheet()
+    navDir.value = 'next'
+    const prevId = activeId.value
     const dwell = Date.now() - enteredAt.value
-    await store.recordEvent({
-      imageId: activeId.value,
-      type: dwell < 1000 ? 'skip' : 'view',
-      dwellMs: dwell,
-      createdAt: Date.now(),
-    })
-  }
-  const next = store.nextImage()
-  if (next === undefined) {
-    show('已经刷完一轮，重新洗牌')
-    await store.resetFeed()
-    const again = store.nextImage()
-    if (again === undefined) {
-      show('还没有图片，去「资源」页导入吧')
-      return
+    let next = store.nextImage()
+    if (next === undefined) {
+      show('已经刷完一轮，重新洗牌')
+      await store.resetFeed()
+      next = store.nextImage()
+      if (next === undefined) {
+        show('还没有图片，去「资源」页导入吧')
+        return
+      }
     }
-    setActive(again)
-  } else {
+    // 先切换画面，事件写入异步落盘，不阻塞切图手感
     setActive(next)
+    enteredAt.value = Date.now()
+    chromeVisible.value = true
+    loadTags()
+    if (prevId != null) {
+      store.recordEvent({
+        imageId: prevId,
+        type: dwell < 1000 ? 'skip' : 'view',
+        dwellMs: dwell,
+      }).catch(() => undefined)
+    }
+  } finally {
+    advancing.value = false
   }
-  enteredAt.value = Date.now()
-  chromeVisible.value = true
-  await loadTags()
 }
 
 async function goBack() {
+  if (advancing.value) return
   dismissHint()
   closeSheet()
   const idx = store.feed.indexOf(activeId.value ?? -1)
@@ -150,7 +162,7 @@ async function goBack() {
     setActive(store.feed[idx - 1])
     enteredAt.value = Date.now()
     chromeVisible.value = true
-    await loadTags()
+    loadTags()
   }
 }
 
@@ -235,7 +247,7 @@ onMounted(async () => {
   if (pending !== null) {
     setActive(pending)
   } else {
-    await store.resetFeed('random')
+    await store.resetFeed(store.feedMode)
     setActive(store.nextImage() ?? null)
   }
   await loadTags()
