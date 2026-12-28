@@ -4,9 +4,15 @@ import {
   DEFAULTS,
   ShuffleBag,
   buildFeed,
+  buildLikedContent,
   buildLikedTags,
   buildProfile,
+  captionTokens,
   clampSettings,
+  colorSimilarity,
+  colorTone,
+  getFeedReason,
+  invalidateSettingsCache,
   rank,
   scoreImage,
 } from '@/services/recommender'
@@ -38,6 +44,7 @@ beforeEach(() => {
   mocks.events = []
   mocks.imageTags = []
   mocks.settings = []
+  invalidateSettingsCache()
 })
 
 afterEach(() => {
@@ -134,6 +141,32 @@ describe('画像与打分公式', () => {
     expect(profile.get(18)).toBeCloseTo(0.75, 6)
   })
 
+  it('buildProfile 识别放大细看与回看上一张信号', () => {
+    const now = 1_000_000_000_000
+    const tagsByImage = new Map([
+      [1, [11]],
+      [2, [12]],
+    ])
+    const events = [
+      { imageId: 1, type: 'view', dwellMs: 2500, zoomed: true, createdAt: now },
+      { imageId: 2, type: 'revisit', dwellMs: 0, createdAt: now },
+    ]
+    const profile = buildProfile(events, [], tagsByImage, now, 7)
+    expect(profile.get(11)).toBeCloseTo(1.25, 6) // 1 * 1.25
+    expect(profile.get(12)).toBeCloseTo(0.8, 6)
+  })
+
+  it('主色/配文相似工具函数', () => {
+    expect(colorSimilarity('#000000', '#000000')).toBe(1)
+    expect(colorSimilarity('#000000', '#ffffff')).toBe(0)
+    expect(colorSimilarity('bad', '#000000')).toBe(0)
+    expect(colorTone('#000000')).toBe(0)
+    expect(colorTone('#808080')).toBe(1)
+    expect(colorTone('#ffffff')).toBe(2)
+    expect(colorTone('bad')).toBeNull()
+    expect([...captionTokens('上海 外滩')]).toEqual(expect.arrayContaining(['上海', '外滩']))
+  })
+
   it('buildLikedTags 优先事件时间，无事件收藏回退最后浏览/导入时间，并取最近 12 张', () => {
     const now = 2_000_000_000_000
     const tagsByImage = new Map([
@@ -172,6 +205,61 @@ describe('画像与打分公式', () => {
       now,
     )
     expect(penalized).toBeCloseTo(fresh - 0.8, 6)
+
+    // 刚看过一次（viewCount=1）时仍有 recentBase=0.25 的保底降权
+    const once = scoreImage(
+      { id: 1, importedAt: now, viewCount: 1, lastViewedAt: now },
+      { profile, likedTags, tagsByImage },
+      cfg,
+      now,
+    )
+    expect(once).toBeCloseTo(fresh - 0.8 * 0.25, 6)
+  })
+
+  it('scoreImage 计入主色与已确认配文相似度（弱/无标签图片也能获得信号）', () => {
+    const now = 3_000_000_000_000
+    const tagsByImage = new Map([[9, []]])
+    const cfg = { ...DEFAULTS, wAffinity: 0, wContent: 0, wFreshness: 0, wRecent: 0 }
+    const base = scoreImage(
+      { id: 9, importedAt: now, dominantColor: '#ff0000', caption: '海边日落' },
+      { profile: new Map(), likedTags: new Map(), tagsByImage },
+      cfg,
+      now,
+    )
+    expect(base).toBe(0)
+    const withContent = scoreImage(
+      { id: 9, importedAt: now, dominantColor: '#ff0000', caption: '海边日落' },
+      {
+        profile: new Map(),
+        likedTags: new Map(),
+        tagsByImage,
+        likedColors: ['#ff0000'],
+        likedTokens: new Set(['海边', '日落']),
+      },
+      cfg,
+      now,
+    )
+    // “海边日落”切出 3 个 bigram（海边/边日/日落），命中 2 个
+    expect(withContent).toBeCloseTo(DEFAULTS.wColor + DEFAULTS.wCaption * (2 / 3), 6)
+  })
+
+  it('buildLikedContent 只使用近期喜欢图片的主色与已确认配文，忽略候选配文', () => {
+    const now = 2_000_000_000_000
+    const images = [
+      {
+        id: 1,
+        isFavorite: 1,
+        lastViewedAt: now,
+        dominantColor: '#112233',
+        caption: '山间清晨',
+        captionCandidate: '候选词',
+      },
+      { id: 2, isFavorite: 1, lastViewedAt: now - 10, dominantColor: 'bad', caption: '' },
+    ]
+    const content = buildLikedContent([], images, 12)
+    expect(content.likedColors).toEqual(['#112233'])
+    expect(content.likedTokens.has('山间')).toBe(true)
+    expect(content.likedTokens.has('候选词')).toBe(false)
   })
 })
 
@@ -245,6 +333,34 @@ describe('rank 排序与多样性', () => {
     expect(new Set(order).size).toBe(60)
   })
 
+  it('明暗色调约束避免连续过多同亮度图片（视觉节奏混排）', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const scored = Array.from({ length: 8 }, (_, i) => ({ id: i + 1, score: 10 - i }))
+    const tagsByImage = new Map(scored.map((it) => [it.id, [it.id]]))
+    const colorsByImage = new Map([
+      [1, '#000000'],
+      [2, '#111111'],
+      [3, '#222222'],
+      [4, '#ffffff'],
+      [5, '#eeeeee'],
+      [6, '#dddddd'],
+      [7, '#808080'],
+      [8, '#777777'],
+    ])
+    const order = rank(
+      scored,
+      tagsByImage,
+      clampSettings({ epsilon: 0, temperature: 0.05, topK: 10, maxConsecutiveTone: 2 }),
+      colorsByImage,
+    )
+    expect(new Set(order).size).toBe(8)
+    let run = 1
+    for (let i = 1; i < order.length; i++) {
+      run = colorTone(colorsByImage.get(order[i])) === colorTone(colorsByImage.get(order[i - 1])) ? run + 1 : 1
+      expect(run).toBeLessThanOrEqual(2)
+    }
+  })
+
   it('3000 张规模下 rank 不出现 O(N² log N) 退化', () => {
     const n = 3000
     const scored = Array.from({ length: n }, (_, i) => ({ id: i + 1, score: Math.cos(i) * 5 }))
@@ -284,5 +400,37 @@ describe('buildFeed', () => {
     expect([...random].sort((a, b) => a - b)).toEqual([2, 3])
     const personal = await buildFeed('personal', { excludeIds: [1, 4] })
     expect([...personal].sort((a, b) => a - b)).toEqual([2, 3])
+  })
+
+  it('回收站图片的事件不参与画像与排序，并输出轻量推荐理由', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const now = Date.now()
+    mocks.images = [
+      { id: 2, isDeleted: 0, importedAt: 100, viewCount: 0 },
+      { id: 1, isDeleted: 0, importedAt: 100, viewCount: 0 },
+      { id: 3, isDeleted: 1, importedAt: 100, viewCount: 0, isFavorite: 1 },
+    ]
+    mocks.imageTags = [
+      { imageId: 1, tagId: 1 },
+      { imageId: 2, tagId: 2 },
+      { imageId: 3, tagId: 1 },
+    ]
+    mocks.events = [{ imageId: 3, type: 'like', createdAt: now }]
+    const order = await buildFeed('personal', {
+      settings: {
+        epsilon: 0,
+        wFreshness: 0,
+        wRecent: 0,
+        wContent: 0,
+        wColor: 0,
+        wCaption: 0,
+        wAffinity: 1,
+      },
+      onlyIds: [1, 2],
+    })
+    // 已删除图片的 like 事件不应让 tag1 获得亲和度，两图同分按原顺序输出
+    expect(order).toEqual([2, 1])
+    expect(typeof getFeedReason(1)).toBe('string')
+    expect(getFeedReason(1).length).toBeGreaterThan(0)
   })
 })

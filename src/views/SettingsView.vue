@@ -6,23 +6,57 @@ import { useToast } from '@/composables/useToast'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 import { storageUsage } from '@/services/storage'
 import { downloadBackup, restoreBackup } from '@/services/backup'
-import { db } from '@/services/db'
+import { db, getDB } from '@/services/db'
 import { rebuildIndex } from '@/services/search'
+import { computeBrowseInsights } from '@/services/insights'
+import {
+  DEFAULTS,
+  getRecSettings,
+  resetRecSettings,
+  saveRecSetting,
+} from '@/services/recommender'
 import { BUILD_SHORT } from '@/services/version'
 import AppIcon from '@/components/AppIcon.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
 const store = useAppStore()
 const updateStore = useUpdateStore()
 const { show } = useToast()
 
 const usage = ref({ usage: 0, quota: 0 })
-const stats = ref({ images: 0, tags: 0, events: 0, candidates: 0 })
+const stats = ref({ images: 0, tags: 0, events: 0, candidates: 0, views: 0, favorites: 0, usedTags: 0 })
+const tagDist = ref([])
+const insights = ref(null)
+const insightsLoading = ref(false)
 const fileInput = ref(null)
 const backupBusy = ref(false)
 const backupProgress = ref('')
 const exporting = ref(false)
 const backupCancel = ref(false)
 const confirmRepair = ref(false)
+const confirmRestoreOpen = ref(false)
+const pendingRestoreFile = ref(null)
+
+const rec = ref({ ...DEFAULTS })
+const showAdvancedRec = ref(false)
+const recBasic = [
+  { key: 'epsilon', label: '探索率', min: 0, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%`, hint: '越高越随机，越低越集中在高分图片' },
+  { key: 'wFreshness', label: '新图权重', min: 0, max: 2, step: 0.1, format: (v) => v.toFixed(1), hint: '新导入图片加权' },
+  { key: 'wRecent', label: '冷却权重', min: 0, max: 2, step: 0.1, format: (v) => v.toFixed(1), hint: '近期看过/看少的图片降权' },
+  { key: 'recentBase', label: '刚看过的保底降权', min: 0, max: 1, step: 0.05, format: (v) => v.toFixed(2), hint: '24 小时内刚看过的图片只看一次也会降权' },
+  { key: 'maxConsecutiveTag', label: '连续同标签上限', min: 1, max: 10, step: 1, format: (v) => `${v} 张`, hint: '有替代候选时避免连续超过该数量' },
+  { key: 'halfLifeDays', label: '偏好半衰期', min: 1, max: 30, step: 1, format: (v) => `${v} 天`, hint: '越久前的行为影响越小' },
+]
+const recAdvanced = [
+  { key: 'wColor', label: '主色相似权重', min: 0, max: 2, step: 0.05, format: (v) => v.toFixed(2), hint: '与近期喜欢图片的主色接近程度' },
+  { key: 'wCaption', label: '配文相似权重', min: 0, max: 2, step: 0.05, format: (v) => v.toFixed(2), hint: '与近期喜欢图片的已确认配文相似度' },
+  { key: 'wAffinity', label: '标签亲和度权重', min: 0, max: 2, step: 0.1, format: (v) => v.toFixed(1), hint: '长期标签偏好权重' },
+  { key: 'wContent', label: '近期喜欢标签权重', min: 0, max: 2, step: 0.1, format: (v) => v.toFixed(1), hint: '与最近喜欢图片的标签相似度' },
+  { key: 'maxConsecutiveTone', label: '连续同明暗上限', min: 2, max: 12, step: 1, format: (v) => `${v} 张`, hint: '避免长时间连续过暗/过亮' },
+  { key: 'topK', label: '候选池大小', min: 1, max: 30, step: 1, format: (v) => `${v} 张`, hint: '利用分支参与 Softmax 抽样的候选数' },
+  { key: 'temperature', label: '采样温度', min: 0.1, max: 2, step: 0.05, format: (v) => v.toFixed(2), hint: '越高随机性越强' },
+  { key: 'cooldownWindow', label: '冷却窗口', min: 1, max: 100, step: 1, format: (v) => `${v} 次`, hint: '浏览次数归一化窗口' },
+]
 
 // 备份/恢复期间阻止自动刷新
 useCriticalTask('restoring', () => backupBusy.value)
@@ -59,22 +93,105 @@ const persistText = computed(() => {
   }
 })
 
+const round = computed(() => {
+  const m = store.roundMetrics
+  const viewed = m.viewed || 0
+  const skipped = m.skipped || 0
+  return {
+    viewed,
+    valid: m.valid || 0,
+    skipped,
+    avgDwell: m.dwellCount ? m.dwellSum / m.dwellCount : 0,
+    fastSkipRate: viewed ? skipped / viewed : 0,
+    sameTagRate: m.pairs ? m.sameTagPairs / m.pairs : 0,
+    pairs: m.pairs || 0,
+    hasData: viewed > 0,
+  }
+})
+
+const topTagCount = computed(() => tagDist.value[0]?.count || 0)
+
 function fmt(bytes) {
   if (!bytes) return '—'
   const mb = bytes / 1024 / 1024
   return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`
 }
 
+function fmtDwell(ms) {
+  if (!ms) return '—'
+  const sec = ms / 1000
+  if (sec >= 60) return `${Math.floor(sec / 60)} 分 ${Math.round(sec % 60)} 秒`
+  return `${sec.toFixed(1)} 秒`
+}
+
+function pct(value) {
+  return `${Math.round((value || 0) * 100)}%`
+}
+
+function tagBarPct(tag) {
+  if (!topTagCount.value) return 0
+  return Math.max(4, Math.round((tag.count / topTagCount.value) * 100))
+}
+
+async function loadInsights() {
+  insightsLoading.value = true
+  try {
+    insights.value = await computeBrowseInsights({ days: 7 })
+  } catch {
+    insights.value = null
+  } finally {
+    insightsLoading.value = false
+  }
+}
+
 async function refresh() {
   usage.value = await storageUsage()
-  const [eventCount, tags] = await Promise.all([db.countEvents(), db.allTags()])
+  const database = await getDB()
+  const [eventCount, tags, imageTags] = await Promise.all([
+    db.countEvents(),
+    db.allTags(),
+    database.getAll('imageTags'),
+  ])
+  const tagMap = new Map(tags.map((t) => [t.id, t]))
+  const countMap = new Map()
+  for (const rel of imageTags) {
+    if (tagMap.has(rel.tagId)) countMap.set(rel.tagId, (countMap.get(rel.tagId) || 0) + 1)
+  }
+  const dist = [...countMap.entries()]
+    .map(([id, count]) => ({ ...tagMap.get(id), count }))
+    .sort((a, b) => b.count - a.count)
+  tagDist.value = dist.slice(0, 8)
   stats.value = {
     images: store.images.length,
     tags: tags.length,
     events: eventCount,
     candidates: store.images.filter((i) => i.captionStatus === 'candidate').length,
+    views: store.images.reduce((sum, img) => sum + (img.viewCount || 0), 0),
+    favorites: store.images.filter((img) => img.isFavorite).length,
+    usedTags: dist.length,
   }
+  rec.value = await getRecSettings()
   await store.refreshPersistState()
+  loadInsights()
+}
+
+async function onRecChange(key) {
+  try {
+    const safe = await saveRecSetting(key, rec.value[key])
+    rec.value = { ...rec.value, [key]: safe }
+    show('参数已保存，下一轮刷图 / 分段补货时生效')
+  } catch (e) {
+    show(e instanceof Error ? e.message : '保存参数失败')
+  }
+}
+
+async function resetRec() {
+  try {
+    rec.value = await resetRecSettings()
+    show('已恢复默认推荐参数')
+  } catch (e) {
+    show(e instanceof Error ? e.message : '恢复默认失败')
+  }
 }
 
 async function requestPersist() {
@@ -128,12 +245,24 @@ function pickRestore() {
   fileInput.value?.click()
 }
 
-async function onRestore(e) {
+function onRestore(e) {
   const file = e.target.files?.[0]
   e.target.value = ''
   if (!file) return
-  const ok = window.confirm('恢复备份会清空并替换当前图库数据（图片、标签、事件与设置），确定继续？')
-  if (!ok) return
+  pendingRestoreFile.value = file
+  confirmRestoreOpen.value = true
+}
+
+function cancelRestore() {
+  confirmRestoreOpen.value = false
+  pendingRestoreFile.value = null
+}
+
+async function confirmRestore() {
+  const file = pendingRestoreFile.value
+  confirmRestoreOpen.value = false
+  pendingRestoreFile.value = null
+  if (!file) return
   backupBusy.value = true
   backupProgress.value = '准备恢复…'
   try {
@@ -176,7 +305,7 @@ onMounted(refresh)
     <div class="page-head">
       <div>
         <h1>设置</h1>
-        <div class="sub">数据、存储与备份</div>
+        <div class="sub">数据、推荐与存储</div>
       </div>
     </div>
 
@@ -191,6 +320,23 @@ onMounted(refresh)
         <div><b>{{ stats.candidates }}</b><span>待配文</span></div>
         <div><b>{{ stats.events }}</b><span>浏览事件</span></div>
       </div>
+      <div class="stats stats-3">
+        <div><b>{{ stats.views }}</b><span>浏览总次数</span></div>
+        <div><b>{{ stats.favorites }}</b><span>喜欢</span></div>
+        <div><b>{{ stats.usedTags }}</b><span>已用标签</span></div>
+      </div>
+
+      <div v-if="tagDist.length" class="tag-dist">
+        <div class="usage-head">
+          <span class="muted">标签分布（Top {{ tagDist.length }}）</span>
+          <span class="muted">图片数</span>
+        </div>
+        <div v-for="t in tagDist" :key="t.id" class="dist-row">
+          <span class="dist-name"><i :style="{ background: t.color }"></i>{{ t.name }}</span>
+          <div class="dist-bar"><i :style="{ width: tagBarPct(t) + '%' }"></i></div>
+          <span class="dist-count">{{ t.count }}</span>
+        </div>
+      </div>
 
       <div class="usage-head">
         <span class="muted">存储用量</span>
@@ -198,6 +344,95 @@ onMounted(refresh)
       </div>
       <div class="usage-bar"><i :style="{ width: usagePct + '%' }"></i></div>
       <p class="muted small">图片与缩略图保存在本机浏览器的 OPFS，元数据保存在 IndexedDB，不会上传。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <AppIcon name="sliders" :size="18" />
+        推荐设置
+      </div>
+      <p class="muted small rec-tip">
+        参数保存在本机，修改后在下一轮刷图或分段补货时生效；超出安全区间的值会自动钳制。
+      </p>
+      <div class="rec-grid">
+        <div v-for="p in recBasic" :key="p.key" class="rec-item">
+          <div class="rec-head">
+            <span>{{ p.label }}</span>
+            <b>{{ p.format(rec[p.key]) }}</b>
+          </div>
+          <input
+            v-model.number="rec[p.key]"
+            type="range"
+            :min="p.min"
+            :max="p.max"
+            :step="p.step"
+            :aria-label="p.label"
+            @change="onRecChange(p.key)"
+          />
+          <p class="rec-hint">{{ p.hint }}</p>
+        </div>
+      </div>
+      <button class="link-btn more-rec" @click="showAdvancedRec = !showAdvancedRec">
+        <AppIcon name="chevronDown" :size="14" />
+        {{ showAdvancedRec ? '收起更多参数' : '更多参数' }}
+      </button>
+      <div v-if="showAdvancedRec" class="rec-grid rec-advanced">
+        <div v-for="p in recAdvanced" :key="p.key" class="rec-item">
+          <div class="rec-head">
+            <span>{{ p.label }}</span>
+            <b>{{ p.format(rec[p.key]) }}</b>
+          </div>
+          <input
+            v-model.number="rec[p.key]"
+            type="range"
+            :min="p.min"
+            :max="p.max"
+            :step="p.step"
+            :aria-label="p.label"
+            @change="onRecChange(p.key)"
+          />
+          <p class="rec-hint">{{ p.hint }}</p>
+        </div>
+      </div>
+      <button class="btn ghost sm block" style="margin-top: 8px" @click="resetRec">恢复默认参数</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <AppIcon name="sparkles" :size="18" />
+        推荐效果
+      </div>
+      <div class="sheet-label">本轮浏览</div>
+      <div v-if="round.hasData" class="stats stats-3">
+        <div><b>{{ round.valid }}</b><span>有效浏览</span></div>
+        <div><b>{{ fmtDwell(round.avgDwell) }}</b><span>平均停留</span></div>
+        <div><b>{{ pct(round.fastSkipRate) }}</b><span>快速划走</span></div>
+        <div><b>{{ round.pairs ? pct(round.sameTagRate) : '—' }}</b><span>同类连续</span></div>
+        <div><b>{{ round.viewed }}</b><span>已看张数</span></div>
+        <div><b>{{ round.skipped }}</b><span>快速划过</span></div>
+      </div>
+      <p v-else class="muted small">还没有本轮浏览数据，去刷几张图后再回来看看。</p>
+
+      <div class="insights-head">
+        <span class="sheet-label">近 {{ insights?.days || 7 }} 天</span>
+        <button class="link-btn" :disabled="insightsLoading" @click="loadInsights">
+          {{ insightsLoading ? '计算中…' : '刷新指标' }}
+        </button>
+      </div>
+      <div v-if="insights && insights.sampleSize" class="stats stats-3">
+        <div><b>{{ insights.views }}</b><span>有效浏览</span></div>
+        <div><b>{{ fmtDwell(insights.avgDwellMs) }}</b><span>平均停留</span></div>
+        <div><b>{{ pct(insights.fastSkipRate) }}</b><span>快速划走</span></div>
+        <div><b>{{ insights.pairs ? pct(insights.sameTagRate) : '—' }}</b><span>同类连续</span></div>
+        <div><b>{{ insights.sampleSize }}</b><span>有效样本</span></div>
+        <div><b>{{ insights.fastSkips }}</b><span>快划次数</span></div>
+      </div>
+      <p v-else class="muted small">
+        {{ insightsLoading ? '正在统计近期浏览…' : '最近 7 天还没有浏览记录。' }}
+      </p>
+      <p class="muted small">
+        以单轮有效浏览、平均停留、快速划走与同类连续感为主，不以单纯点赞率为目标；调参后可对比这些指标。
+      </p>
     </div>
 
     <div class="card">
@@ -307,6 +542,16 @@ onMounted(refresh)
         请长按桌面图标 → 应用信息 → 权限，允许「照片和视频」后重试。
       </p>
     </div>
+
+    <ConfirmDialog
+      :open="confirmRestoreOpen"
+      title="恢复备份"
+      message="恢复会清空并替换当前图库数据（图片、标签、事件与设置），确定继续？"
+      confirm-text="确定恢复"
+      danger
+      @confirm="confirmRestore"
+      @cancel="cancelRestore"
+    />
   </div>
 </template>
 
@@ -325,20 +570,36 @@ onMounted(refresh)
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
+.stats.stats-3 { grid-template-columns: repeat(3, 1fr); }
 .stats div {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 3px;
-  padding: 12px 4px;
+  padding: 10px 4px;
   border-radius: 12px;
   background: var(--surface-2);
   border: 1px solid var(--line);
 }
-.stats b { font-size: 19px; font-weight: 750; letter-spacing: 0.3px; }
+.stats b { font-size: 17px; font-weight: 750; letter-spacing: 0.2px; text-align: center; }
 .stats span { font-size: 11px; color: var(--text-3); }
+.tag-dist { margin-bottom: 14px; }
+.dist-row {
+  display: grid;
+  grid-template-columns: minmax(72px, 1.1fr) 1.4fr 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.dist-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dist-name i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dist-bar { height: 5px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.dist-bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+.dist-count { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .usage-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .usage-bar {
   height: 6px;
@@ -355,6 +616,25 @@ onMounted(refresh)
   transition: width 0.3s ease;
 }
 .small { font-size: 12px; }
+.rec-tip { margin: -4px 0 12px; }
+.rec-grid { display: flex; flex-direction: column; gap: 12px; }
+.rec-item { padding: 10px 11px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
+.rec-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text); }
+.rec-head b { color: var(--accent-2); font-weight: 650; font-variant-numeric: tabular-nums; }
+.rec-item input[type='range'] {
+  width: 100%;
+  margin: 8px 0 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  accent-color: var(--accent);
+}
+.rec-hint { margin: 0; font-size: 11px; color: var(--text-3); line-height: 1.45; }
+.more-rec { margin: 10px 0 2px; }
+.rec-advanced { margin-top: 4px; }
+.insights-head { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+.insights-head .sheet-label { margin-bottom: 8px; }
 .version-row {
   display: flex;
   align-items: center;

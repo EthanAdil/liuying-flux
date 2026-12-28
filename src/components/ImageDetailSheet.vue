@@ -1,6 +1,7 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useImageUrl } from '@/composables/useImageUrl'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import AppIcon from '@/components/AppIcon.vue'
 import LikeHeart from '@/components/LikeHeart.vue'
 
@@ -10,15 +11,31 @@ const props = defineProps({
   allTags: { type: Array, default: () => [] },
   startEditing: { type: Boolean, default: false },
   focus: { type: String, default: '' }, // '' | 'tags'
+  reason: { type: String, default: '' },
 })
-const emit = defineEmits(['close', 'confirm', 'setTags', 'toggleFav'])
+const emit = defineEmits(['close', 'confirm', 'setTags', 'toggleFav', 'updateSource'])
+
+const sheetRoot = ref(null)
+useDialogFocus(sheetRoot, { onClose: () => emit('close') })
 
 const editing = ref(props.startEditing)
 const draft = ref(props.image.caption || props.image.captionCandidate || '')
+const sourceDraft = ref(props.image.sourceUrl || '')
 const tagSection = ref(null)
 const thumbPath = computed(() => props.image.thumbSmall)
 const thumbRevision = computed(() => props.image.derivedVersion || 0)
 const { url } = useImageUrl(thumbPath, thumbRevision)
+
+watch(
+  () => props.image?.sourceUrl,
+  (value) => {
+    sourceDraft.value = value || ''
+  },
+)
+
+function saveSource() {
+  emit('updateSource', sourceDraft.value.trim())
+}
 
 onMounted(() => {
   if (props.focus === 'tags') {
@@ -56,10 +73,17 @@ function fmtSize(bytes) {
 
 <template>
   <div class="sheet-mask" @click.self="emit('close')">
-    <div class="sheet detail-sheet">
+    <div
+      ref="sheetRoot"
+      class="sheet detail-sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="detail-sheet-title"
+      tabindex="-1"
+    >
       <div class="sheet-grabber"></div>
       <div class="sheet-head">
-        <span class="sheet-title">图片详情</span>
+        <span id="detail-sheet-title" class="sheet-title">图片详情</span>
         <button class="sheet-close" aria-label="关闭" @click="emit('close')">
           <AppIcon name="close" :size="16" />
         </button>
@@ -80,6 +104,11 @@ function fmtSize(bytes) {
           aria-label="喜欢"
           @toggle="emit('toggleFav')"
         />
+      </div>
+
+      <div v-if="reason" class="reason-box">
+        <div class="sheet-label">为什么刷到它</div>
+        <p class="reason-text">{{ reason }}</p>
       </div>
 
       <div class="sheet-section">
@@ -125,6 +154,14 @@ function fmtSize(bytes) {
         </div>
         <p v-else class="muted">还没有标签，去「标签」页创建。</p>
       </div>
+
+      <div class="sheet-section">
+        <div class="sheet-label">来源链接（可选，用于来源筛选与追溯）</div>
+        <div class="source-row">
+          <input v-model="sourceDraft" placeholder="https://…" enterkeyhint="done" />
+          <button class="btn sm ghost" @click="saveSource">保存</button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -155,4 +192,16 @@ function fmtSize(bytes) {
 .full-text.empty { color: var(--text-3); }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .muted { margin: 0; font-size: 12.5px; color: var(--text-3); }
+.reason-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(255, 45, 85, 0.25);
+}
+.reason-box .sheet-label { margin-bottom: 4px; }
+.reason-text { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--text); }
+.source-row { display: flex; gap: 8px; }
+.source-row input { flex: 1; min-width: 0; }
+.source-row .btn { flex: none; }
 </style>

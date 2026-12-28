@@ -29,7 +29,7 @@ const props = defineProps({
   maxScale: { type: Number, default: 10 },
   referrerPolicy: { type: String, default: 'no-referrer' },
 })
-const emit = defineEmits(['tap', 'double-tap', 'swipe'])
+const emit = defineEmits(['tap', 'double-tap', 'swipe', 'zoom'])
 
 const stage = ref(null)
 const naturalAspect = ref(0)
@@ -275,6 +275,14 @@ watch(
   () => zoom.isOriginal.value,
   (original) => {
     if (!original) swipe.cancel()
+  },
+)
+
+// 放大细看作为正向反馈信号（仅供父级记录，不阻塞手势）
+watch(
+  () => zoom.scale.value,
+  (scale) => {
+    if (scale > 1.05) emit('zoom', scale)
   },
 )
 

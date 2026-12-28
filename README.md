@@ -16,20 +16,21 @@
 
 **刷图**
 - 全屏单图、原图直出 + 缩放舞台（捏合/滚轮 0.5x–10x、拖拽平移、边界回弹）；支持上下滑动、滚轮、方向键切换，底部进度显示当前位置
-- 两种模式：随机刷图（洗牌袋一轮不重复）/ 个性推荐（标签画像 + 内容相似 + 新图加权 + ε-greedy 探索 + 多样性约束；每看 12 张按最新反馈重排未看余量，保留紧邻 2 张避免跳变）
-- 配文浮层：自动候选配文（EXIF/IPTC 元数据 + 文件名清洗）+ 人工确认；候选不入检索
-- 喜欢 / 收藏（双击喜欢）、打标、浏览事件记录，停留时长计入画像
+- 两种模式：随机刷图（洗牌袋一轮不重复）/ 个性推荐（标签画像 + 内容相似（标签/主色/已确认配文）+ 新图加权 + ε-greedy 探索 + 同标签/同明暗节奏约束；每看 12 张按最新反馈重排未看余量，保留紧邻 2 张避免跳变）
+- 配文浮层：自动候选配文（EXIF/IPTC 元数据 + 文件名清洗）+ 人工确认；候选不入检索；详情弹层展示「为什么刷到它」并支持编辑来源链接
+- 喜欢 / 收藏（双击喜欢）、打标、浏览事件记录，停留时长/放大细看/回看上一张计入画像
+- 设置页「推荐设置」可调探索率、权重、冷却与节奏参数，并查看本轮 / 近 7 天浏览体感指标
 
 **整理与检索**
-- 标签管理：创建、改色、批量打标、筛选
-- 中文分词全文检索（配文 / 文件名）+ 标签 + 收藏组合筛选
-- 资源管理：导入（自研预览勾选面板）、网格浏览、批量打标/删除、配文覆盖率、回收站
-- 统计：图片/标签/事件数、存储用量与配额
+- 标签管理：创建、改色、分类分组、合并、批量打标、筛选
+- 中文分词全文检索（配文 / 标签名 / 文件名）+ 标签与/或 + 仅收藏 + 导入时间范围 + 来源片段筛选；支持相关度/最新/最早/拍摄时间/名称排序
+- 资源管理：导入（自研预览勾选面板、阶段进度）、网格浏览（按视口懒加载、分页渐进渲染）、批量打标/删除、配文覆盖率、回收站
+- 统计：图片/标签/事件数、浏览/喜欢次数、标签分布、存储用量与配额
 
 **数据**
-- 导入：选文件 / 授权目录（Chrome、Edge）/ 拖拽，SHA-256 去重，Canvas 生成原图直出所需的两档 WebP 派生图（长边 1200/1920）
+- 导入：选文件 / 授权目录（Chrome、Edge）/ 拖拽，流式分块 SHA-256 去重，OffscreenCanvas 优先生成原图直出所需的两档 WebP 派生图（长边 1200/1920）；容量预检与阶段进度（校验/派生/写入/元数据）
 - 备份：导出 `.fluxbackup` 二进制包（清单 + 原始文件，CRC32 校验，支持进度/取消与仅导出元数据），兼容恢复旧版 `.json` 备份；恢复前校验并清空替换当前数据
-- IndexedDB 版本化迁移（当前 v2）；后台每日清理 180 天前 view/skip 事件与 OPFS 孤儿文件
+- IndexedDB 版本化迁移（当前 v3，含可重建的检索索引缓存表）；后台每日清理 180 天前 view/skip 事件与 OPFS 孤儿文件；批量打标/删除/收藏单事务写入
 - 不跨设备同步：手机与电脑各自独立
 
 **发现图库**
@@ -99,11 +100,11 @@ node scripts/fetch-gallery.mjs
 src/
   views/        # 刷图 / 检索 / 资源 / 标签 / 发现 / 设置
   components/   # 配文浮层 / 图片详情 / 缩放舞台 / 喜欢动效 / 更新横幅 / 图标
-  composables/  # useImageUrl / useImageZoom / useTapGesture / useVerticalSwipe / useToast / useCriticalTask
-  services/     # db / storage / importer / captioner / search / recommender / backup / version
+  composables/  # useImageUrl / useImageZoom / useTapGesture / useVerticalSwipe / useDialogFocus / useFeedPreload / useProgressiveList / useToast / useCriticalTask
+  services/     # db / storage / importer / captioner / search / recommender / insights / backup / version
   stores/       # Pinia 全局状态（app / update）
   router/       # hash 路由
-tests/          # Vitest 单元测试（recommender / db / backup / search / store 等）
+tests/          # Vitest 单元测试（recommender / db / backup / search / insights / storage / preload / progressive / store 等）
 public/
   gallery.json  # 发现图库元数据（构建时抓取）
   update-config.json  # 更新检测配置

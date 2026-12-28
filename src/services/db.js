@@ -1,7 +1,7 @@
 import { openDB } from 'idb'
 
 export const DB_NAME = 'dilidili'
-export const DB_VERSION = 2
+export const DB_VERSION = 4
 /** view/skip 事件保留天数；like/favorite 永久保留，避免影响收藏画像口径 */
 export const EVENT_RETENTION_DAYS = 180
 
@@ -35,6 +35,16 @@ const MIGRATIONS = [
     tx.objectStore('events').createIndex('type', 'type')
     tx.objectStore('images').createIndex('derivedVersion', 'derivedVersion')
   },
+  // v3：持久化检索索引（可重建缓存，不进备份）
+  (db) => {
+    db.createObjectStore('searchIndex', { keyPath: 'id' })
+  },
+  // v4：允许同一内容哈希重复导入（hash 索引改为非唯一），重复记录用 isDuplicate 标注
+  (db, tx) => {
+    const images = tx.objectStore('images')
+    images.deleteIndex('hash')
+    images.createIndex('hash', 'hash')
+  },
 ]
 
 let dbPromise = null
@@ -62,6 +72,9 @@ export const db = {
   },
   async getImageByHash(hash) {
     return (await getDB()).getFromIndex('images', 'hash', hash)
+  },
+  async getImagesByHash(hash) {
+    return (await getDB()).getAllFromIndex('images', 'hash', hash)
   },
   async addImage(image) {
     return (await getDB()).add('images', image)
@@ -103,6 +116,30 @@ export const db = {
     }
     await tx.done
   },
+  /** 将 sourceTagId 的图片关联迁移到 targetTagId 并删除源标签，同一事务完成 */
+  async mergeTags(sourceTagId, targetTagId) {
+    if (sourceTagId === targetTagId) throw new Error('不能合并到自身')
+    const d = await getDB()
+    const tx = d.transaction(['tags', 'imageTags'], 'readwrite')
+    const tagStore = tx.objectStore('tags')
+    const target = await tagStore.get(targetTagId)
+    if (!target) {
+      await tx.done
+      throw new Error('目标标签不存在')
+    }
+    const relStore = tx.objectStore('imageTags')
+    const rels = await relStore.index('tagId').getAll(sourceTagId)
+    for (const rel of rels) {
+      const nextKey = [rel.imageId, targetTagId]
+      if (!(await relStore.get(nextKey))) {
+        await relStore.put({ imageId: rel.imageId, tagId: targetTagId, source: rel.source || 'manual' })
+      }
+      await relStore.delete([rel.imageId, sourceTagId])
+    }
+    await tagStore.delete(sourceTagId)
+    await tx.done
+    return { moved: rels.length }
+  },
 
   async tagsOfImage(imageId) {
     const d = await getDB()
@@ -128,6 +165,49 @@ export const db = {
       if (!existingIds.has(tagId)) await store.put({ imageId, tagId, source: 'manual' })
     }
     await tx.done
+  },
+  /**
+   * 批量添加/移除同一标签：单事务完成，返回实际发生变化的图片及其最新标签集合，
+   * 供检索索引增量更新，避免 N 次事务与全量重建。
+   */
+  async setImageTagsBatch(ids, tagId, add) {
+    const d = await getDB()
+    const tx = d.transaction('imageTags', 'readwrite')
+    const store = tx.objectStore('imageTags')
+    const index = store.index('imageId')
+    const changes = []
+    for (const imageId of ids) {
+      const keys = await index.getAllKeys(imageId)
+      const has = keys.some((key) => key[1] === tagId)
+      if (add && !has) {
+        await store.put({ imageId, tagId, source: 'manual' })
+        const after = await index.getAllKeys(imageId)
+        changes.push({ imageId, tagIds: after.map((key) => key[1]) })
+      } else if (!add && has) {
+        await store.delete([imageId, tagId])
+        const after = await index.getAllKeys(imageId)
+        changes.push({ imageId, tagIds: after.map((key) => key[1]) })
+      }
+    }
+    await tx.done
+    return changes
+  },
+  /** 批量软删除到回收站：单事务更新全部图片，返回更新后的记录供索引同步 */
+  async softDeleteMany(ids, deletedAt) {
+    const d = await getDB()
+    const tx = d.transaction('images', 'readwrite')
+    const store = tx.objectStore('images')
+    const updated = []
+    for (const id of ids) {
+      const img = await store.get(id)
+      if (!img) continue
+      img.isDeleted = 1
+      img.deletedAt = deletedAt
+      await store.put(img)
+      updated.push(img)
+    }
+    await tx.done
+    return updated
   },
 
   async addEvent(event) {
@@ -166,8 +246,33 @@ export const db = {
     await tx.done
     return true
   },
+  /** 批量收藏/取消收藏：单事务写入并为首藏补 like 事件，避免批量操作 N 次事务 */
+  async setFavoritesWithEvents(ids, value, now) {
+    const d = await getDB()
+    const tx = d.transaction(['images', 'events'], 'readwrite')
+    const imgStore = tx.objectStore('images')
+    const evStore = tx.objectStore('events')
+    const changed = []
+    for (const id of ids) {
+      const img = await imgStore.get(id)
+      if (!img) continue
+      const wasFavorite = !!img.isFavorite
+      img.isFavorite = value
+      await imgStore.put(img)
+      if (value === 1 && !wasFavorite) {
+        await evStore.add({ imageId: id, type: 'like', createdAt: now })
+      }
+      changed.push(img)
+    }
+    await tx.done
+    return changed
+  },
   async allEvents() {
     return (await getDB()).getAll('events')
+  },
+  /** 按 createdAt 索引读取指定时间之后的事件（推荐指标等场景避免全量读取） */
+  async eventsSince(ts) {
+    return (await getDB()).getAllFromIndex('events', 'createdAt', IDBKeyRange.lowerBound(ts))
   },
   async countEvents() {
     return (await getDB()).count('events')
@@ -200,5 +305,8 @@ export const db = {
   },
   async setSetting(key, value) {
     await (await getDB()).put('settings', { key, value })
+  },
+  async deleteSetting(key) {
+    await (await getDB()).delete('settings', key)
   },
 }

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, toRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, toRef } from 'vue'
 import { useImageUrl } from '@/composables/useImageUrl'
 import AppIcon from '@/components/AppIcon.vue'
 
@@ -9,7 +9,28 @@ const props = defineProps({
   selected: { type: Boolean, default: false },
 })
 
-const path = toRef(props.image, 'thumbSmall')
+// 仅当瓦片进入视口附近时才读取 OPFS / 创建对象 URL，离屏后释放，避免千张图全量预取
+const tile = ref(null)
+const visible = ref(false)
+let observer = null
+
+onMounted(() => {
+  if (typeof IntersectionObserver === 'undefined') {
+    visible.value = true
+    return
+  }
+  observer = new IntersectionObserver(
+    (entries) => {
+      const entry = entries[0]
+      if (entry) visible.value = entry.isIntersecting
+    },
+    { rootMargin: '400px 0px' },
+  )
+  if (tile.value) observer.observe(tile.value)
+})
+onBeforeUnmount(() => observer?.disconnect())
+
+const path = computed(() => (visible.value ? props.image.thumbSmall : ''))
 // 后台重生成旧图缩略图后版本号递增，触发重新读取最新文件
 const revision = toRef(props.image, 'derivedVersion')
 const { url } = useImageUrl(path, revision)
@@ -17,12 +38,13 @@ const label = computed(() => props.image.caption || props.image.originalName)
 </script>
 
 <template>
-  <div class="tile" :class="{ selected }">
+  <div ref="tile" class="tile" :class="{ selected }">
     <img v-if="url" :src="url" :alt="label" loading="lazy" draggable="false" />
     <div v-else class="tile-ph skeleton"></div>
 
     <div class="tile-shade"></div>
 
+    <span v-if="image.isDuplicate" class="badge-dup">重复导入</span>
     <span v-if="image.captionStatus === 'candidate'" class="badge-dot">待配文</span>
     <span v-if="image.isFavorite" class="fav"><AppIcon name="heartFill" :size="13" /></span>
 
@@ -52,6 +74,22 @@ const label = computed(() => props.image.caption || props.image.originalName)
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.18) 0%, transparent 28%, transparent 70%, rgba(0, 0, 0, 0.24) 100%);
 }
 .badge-dot { position: absolute; left: 6px; bottom: 6px; }
+.badge-dup {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  z-index: 1;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 176, 32, 0.92);
+  color: #1c1200;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
 .fav {
   position: absolute;
   right: 6px;

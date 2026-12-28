@@ -3,7 +3,19 @@ import { ref } from 'vue'
 import { db, EVENT_RETENTION_DAYS } from '@/services/db'
 import { DERIVED_VERSION, importFiles, upgradeImageAssets } from '@/services/importer'
 import { buildFeed, ShuffleBag } from '@/services/recommender'
-import { rebuildIndex, search, updateIndex } from '@/services/search'
+import {
+  prepareIndex,
+  rebuildIndex,
+  search,
+  syncTagDeleted,
+  syncTagMerged,
+  syncTagRename,
+  updateImageMeta,
+  updateImageMetaMany,
+  updateImageTags,
+  updateImageTagsBatch,
+  updateIndex,
+} from '@/services/search'
 import { deleteFile, pruneOrphanFiles, requestPersistentStorage, storagePersisted } from '@/services/storage'
 
 const FEED_MODE_KEY = 'flux.feed.mode'
@@ -18,6 +30,14 @@ function readFeedMode() {
   }
 }
 
+function createRoundMetrics() {
+  return { viewed: 0, valid: 0, skipped: 0, dwellSum: 0, dwellCount: 0, sameTagPairs: 0, pairs: 0 }
+}
+
+function imagePaths(img) {
+  return [img?.fileHandle, img?.thumbSmall, img?.thumbMedium, img?.posterPath].filter(Boolean)
+}
+
 export const useAppStore = defineStore('app', () => {
   const images = ref([])
   const trash = ref([])
@@ -30,6 +50,8 @@ export const useAppStore = defineStore('app', () => {
   const pendingFeed = ref(null) // { ids, startIndex }，由检索页设置，FeedView 优先消费
   const pendingSearch = ref(null) // { tagIds }，由标签页设置，SearchView 挂载时消费
   const persistState = ref('unknown') // unknown | granted | denied | unsupported
+  const roundMetrics = ref(createRoundMetrics())
+  let lastEventTagIds = null
   let persistTried = false
   let initPromise = null
   let upgradePromise = null
@@ -45,7 +67,7 @@ export const useAppStore = defineStore('app', () => {
     if (initialized.value) return
     if (initPromise) return initPromise
     initPromise = (async () => {
-      await Promise.all([loadImages(), loadTags(), rebuildIndex()])
+      await Promise.all([loadImages(), loadTags(), prepareIndex()])
       initialized.value = true
       // 后台把旧版派生图按原图重生成，不阻塞首屏
       upgradeLegacyAssets()
@@ -146,15 +168,21 @@ export const useAppStore = defineStore('app', () => {
     // 先乐观更新内存状态，让点赞动效与图标切换在下一帧内完成，不等待 IndexedDB 往返
     if (cached) cached.isFavorite = next
     try {
+      let finalValue = next
       if (next === null) {
         const img = await db.getImage(id)
         if (!img) return
-        await enqueueFavorite(id, img.isFavorite ? 0 : 1)
-        return
+        finalValue = img.isFavorite ? 0 : 1
+        await enqueueFavorite(id, finalValue)
+      } else {
+        await enqueueFavorite(id, next)
       }
-      await enqueueFavorite(id, next)
+      await updateImageMeta(id, { isFavorite: finalValue })
+      maybeRefreshFeed().catch(() => undefined)
     } catch (e) {
       await loadImages().catch(() => undefined)
+      const restored = images.value.find((i) => i.id === id)
+      if (restored) await updateImageMeta(id, { isFavorite: restored.isFavorite }).catch(() => undefined)
       throw e
     }
   }
@@ -201,9 +229,7 @@ export const useAppStore = defineStore('app', () => {
       const all = await db.allImages()
       const referenced = new Set()
       for (const img of all) {
-        for (const path of [img.fileHandle, img.thumbSmall, img.thumbMedium, img.posterPath]) {
-          if (path) referenced.add(path)
-        }
+        for (const path of imagePaths(img)) referenced.add(path)
       }
       await pruneOrphanFiles(referenced, { minAgeMs: 24 * 3600 * 1000, now })
       await db.setSetting('maintenance.lastRunAt', now)
@@ -215,30 +241,58 @@ export const useAppStore = defineStore('app', () => {
     return maintenancePromise
   }
 
-  /** 彻底删除：先单事务移除元数据/标签关联/浏览事件，再清理 OPFS 文件（失败留给孤儿回收） */
+  /**
+   * 彻底删除：先单事务移除元数据/标签关联/浏览事件，再清理 OPFS 文件（失败留给孤儿回收）。
+   * 重复导入的图片共享同一份内容寻址文件，仅删除不再被任何记录引用的路径。
+   */
   async function purgeImage(id) {
     const img = await db.getImage(id)
     if (!img) return
     await db.deleteImageCompletely(id)
-    for (const path of [img.fileHandle, img.thumbSmall, img.thumbMedium, img.posterPath]) {
-      if (path) await deleteFile(path)
+    const remaining = await db.allImages()
+    const referenced = new Set()
+    for (const row of remaining) {
+      for (const path of imagePaths(row)) referenced.add(path)
+    }
+    for (const path of imagePaths(img)) {
+      if (!referenced.has(path)) await deleteFile(path)
     }
     await updateIndex({ ...img, isDeleted: 1 })
     await Promise.all([loadImages(), loadTrash()])
     syncBag()
   }
 
-  /** 批量收藏 / 取消收藏（同样先乐观更新，保证批量按钮动效即时响应） */
+  /** 批量收藏 / 取消收藏：乐观更新 + 单事务写入，并与单张收藏串行化避免乱序 */
   async function setFavoriteMany(ids, value) {
     const target = new Set(ids)
     const flag = value ? 1 : 0
     for (const img of images.value) {
       if (target.has(img.id)) img.isFavorite = flag
     }
+    const prev = ids.map((id) => favoriteQueues.get(id) || Promise.resolve())
+    const task = Promise.all(prev.map((p) => p.catch(() => undefined))).then(() =>
+      db.setFavoritesWithEvents(ids, flag, Date.now()),
+    )
+    for (const id of ids) favoriteQueues.set(id, task)
+    task
+      .finally(() => {
+        for (const id of ids) {
+          if (favoriteQueues.get(id) === task) favoriteQueues.delete(id)
+        }
+      })
+      .catch(() => undefined)
     try {
-      for (const id of ids) await enqueueFavorite(id, flag)
+      const changed = await task
+      const patches = (changed || []).map((img) => [img.id, { isFavorite: img.isFavorite }])
+      if (patches.length) await updateImageMetaMany(patches)
+      maybeRefreshFeed().catch(() => undefined)
     } catch (e) {
       await loadImages().catch(() => undefined)
+      const patches = ids
+        .map((id) => images.value.find((img) => img.id === id))
+        .filter(Boolean)
+        .map((img) => [img.id, { isFavorite: img.isFavorite }])
+      if (patches.length) await updateImageMetaMany(patches).catch(() => undefined)
       throw e
     }
   }
@@ -287,49 +341,61 @@ export const useAppStore = defineStore('app', () => {
     return upgradePromise
   }
 
-  /** 批量添加 / 移除某个标签 */
+  /** 批量添加 / 移除某个标签：单事务写入并批量同步检索索引 */
   async function applyTagMany(ids, tagId, add) {
-    for (const id of ids) {
-      const current = await db.tagsOfImage(id)
-      const next = add
-        ? Array.from(new Set([...current, tagId]))
-        : current.filter((t) => t !== tagId)
-      await db.setImageTags(id, next)
-    }
+    const changes = await db.setImageTagsBatch(ids, tagId, add)
+    await updateImageTagsBatch(changes)
   }
 
-  /** 批量软删除到回收站 */
+  /** 批量软删除到回收站：单事务更新并同步检索索引 */
   async function softDeleteMany(ids) {
-    for (const id of ids) {
-      const img = await db.getImage(id)
-      if (!img) continue
-      img.isDeleted = 1
-      img.deletedAt = Date.now()
-      await db.putImage(img)
-      await updateIndex(img)
-    }
+    const updated = await db.softDeleteMany(ids, Date.now())
+    await Promise.all(updated.map((img) => updateIndex(img)))
     await Promise.all([loadImages(), loadTrash()])
     syncBag()
   }
 
   async function createTag(name, color = '#ff3b5c', category = '') {
-    const id = await db.addTag({ name: name.trim(), color, category })
+    const tagName = name.trim()
+    const id = await db.addTag({ name: tagName, color, category })
+    await syncTagRename(id, tagName)
     await loadTags()
-    return { id, name: name.trim(), color, category }
+    return { id, name: tagName, color, category }
   }
 
   async function updateTag(tag) {
     await db.putTag(tag)
     await loadTags()
+    await syncTagRename(tag.id, tag.name)
   }
 
   async function deleteTag(id) {
     await db.deleteTag(id)
     await loadTags()
+    await syncTagDeleted(id)
+  }
+
+  /** 合并标签：关联迁移到目标标签、删除源标签并刷新索引 */
+  async function mergeTags(sourceId, targetId) {
+    const res = await db.mergeTags(sourceId, targetId)
+    await loadTags()
+    await syncTagMerged(sourceId, targetId)
+    return res
   }
 
   async function setImageTags(imageId, tagIds) {
     await db.setImageTags(imageId, tagIds)
+    await updateImageTags(imageId, tagIds)
+  }
+
+  /** 更新图片来源链接（用于来源筛选与后续追溯） */
+  async function updateSource(id, sourceUrl) {
+    const img = await db.getImage(id)
+    if (!img) return
+    img.sourceUrl = String(sourceUrl || '').trim()
+    await db.putImage(img)
+    await updateIndex(img)
+    await loadImages()
   }
 
   async function tagsForImage(imageId) {
@@ -340,8 +406,33 @@ export const useAppStore = defineStore('app', () => {
     return search(filters)
   }
 
+  function resetRoundMetrics() {
+    roundMetrics.value = createRoundMetrics()
+    lastEventTagIds = null
+  }
+
   async function recordEvent(ev) {
     await db.recordViewEvent({ ...ev, createdAt: Date.now() })
+    if (ev.type === 'view' || ev.type === 'skip') {
+      const m = roundMetrics.value
+      m.viewed++
+      if (ev.type === 'skip') m.skipped++
+      else m.valid++
+      if (typeof ev.dwellMs === 'number' && ev.dwellMs >= 0) {
+        m.dwellSum += ev.dwellMs
+        m.dwellCount++
+      }
+      try {
+        const tagIds = await db.tagsOfImage(ev.imageId)
+        if (lastEventTagIds !== null) {
+          m.pairs++
+          if (tagIds.some((tagId) => lastEventTagIds.includes(tagId))) m.sameTagPairs++
+        }
+        lastEventTagIds = tagIds
+      } catch {
+        /* 指标计算失败不影响刷图主流程 */
+      }
+    }
     maybeRefreshFeed().catch(() => undefined)
   }
 
@@ -393,6 +484,7 @@ export const useAppStore = defineStore('app', () => {
     }
     const epoch = ++feedEpoch
     lastFeedRefreshLen = 0
+    resetRoundMetrics()
     const ids = await buildFeed(mode)
     if (epoch !== feedEpoch) return
     // 个性模式需保留打分排序（保序队列）；随机模式仍由 ShuffleBag 洗牌
@@ -425,17 +517,30 @@ export const useAppStore = defineStore('app', () => {
     return p
   }
 
-  /** FeedView 消费 pending：按结果集原顺序返回所选 ID，无则 null */
+  /** FeedView 消费 pending：过滤已失效/已删除 ID，按结果集原顺序返回所选 ID，无则 null */
   function consumePendingFeed() {
     const p = pendingFeed.value
     if (!p) return null
     pendingFeed.value = null
+    const live = new Set(images.value.map((i) => i.id))
+    const originalIds = Array.isArray(p.ids) ? [...p.ids] : []
+    const ids = originalIds.filter((id) => live.has(id))
+    if (!ids.length) return null
+    const requested = originalIds[p.startIndex]
+    let targetId = live.has(requested) ? requested : null
+    if (targetId == null) {
+      targetId =
+        originalIds.slice(p.startIndex + 1).find((id) => live.has(id)) ??
+        [...originalIds.slice(0, p.startIndex)].reverse().find((id) => live.has(id))
+    }
+    const startIndex = Math.max(0, ids.indexOf(targetId))
     feedEpoch++
+    resetRoundMetrics()
     // 必须保序：若走洗牌袋，startIndex 会指向随机图片而非用户点击的那张
-    bag.value = new ShuffleBag(p.ids, { ordered: true })
+    bag.value = new ShuffleBag(ids, { ordered: true })
     feed.value = []
     let first = null
-    for (let i = 0; i <= p.startIndex; i++) {
+    for (let i = 0; i <= startIndex; i++) {
       first = bag.value.next()
       if (first !== undefined) feed.value.push(first)
     }
@@ -444,12 +549,12 @@ export const useAppStore = defineStore('app', () => {
   }
 
   return {
-    images, trash, tags, feed, feedMode, bag, loading, initialized, pendingFeed, pendingSearch, persistState,
+    images, trash, tags, feed, feedMode, bag, loading, initialized, pendingFeed, pendingSearch, persistState, roundMetrics,
     initialize, loadImages, loadTrash, loadTags, importPicked, confirmCaption,
     toggleFavorite, setFavoriteMany, applyTagMany, softDelete, softDeleteMany,
     restoreImage, purgeImage, ensurePersistentStorage, refreshPersistState, upgradeLegacyAssets,
-    createTag, updateTag, deleteTag,
-    setImageTags, tagsForImage, searchImages, recordEvent, resetFeed, nextImage, maybeRefreshFeed,
+    createTag, updateTag, deleteTag, mergeTags, updateSource,
+    setImageTags, tagsForImage, searchImages, recordEvent, resetRoundMetrics, resetFeed, nextImage, maybeRefreshFeed,
     startFeedFrom, startSearchWith, consumePendingSearch, consumePendingFeed,
   }
 })

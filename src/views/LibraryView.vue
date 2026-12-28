@@ -3,9 +3,17 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { useImageUrl } from '@/composables/useImageUrl'
-import { classifyPickedFiles, collectFromDirectory } from '@/services/importer'
+import { useDialogFocus } from '@/composables/useDialogFocus'
+import { useInfiniteSentinel, useProgressiveList } from '@/composables/useProgressiveList'
+import {
+  checkImportDuplicates,
+  classifyPickedFiles,
+  collectFromDirectory,
+  estimateImportBytes,
+} from '@/services/importer'
 import ImageTile from '@/components/ImageTile.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import LikeHeart from '@/components/LikeHeart.vue'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 
@@ -14,11 +22,13 @@ const { show } = useToast()
 
 // 能力检测：移动端 webkitdirectory 不可用（Android Chrome 选目录会退化为单文件甚至崩溃，
 // iOS 无效），showDirectoryPicker 在移动端也抛 NotSupportedError。
-const isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent)
-// Android 13+ 系统照片选择器无需「照片和视频」权限，保持 accept="image/*" 才能进入相册选图；
-// 混入非图片 MIME 会退回通用文档选择器，失去相册体验。
-const PHOTO_ACCEPT = 'image/*'
-const VIDEO_ACCEPT = 'video/*'
+const UA = navigator.userAgent
+const isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(UA)
+const isAndroid = /Android/i.test(UA)
+// Android 13+ 系统照片选择器无需「照片和视频」权限，但部分 PWA/WebView 缺少该权限时会静默失败；
+// 兼容模式追加未知 MIME（dummy/allowAndroidCamera）可退回通用选择器，不依赖相册权限。
+const COMPAT_ACCEPT = 'image/*,dummy/allowAndroidCamera'
+const COMPAT_KEY = 'flux.import.androidCompat'
 const useDirPicker = typeof navigator.showDirectoryPicker === 'function'
 
 const isStandalone =
@@ -29,13 +39,52 @@ const isStandalone =
   ) || window.navigator.standalone === true
 
 const folderInput = ref(null)
+const photoInput = ref(null)
+const compatInput = ref(null)
+const filesInput = ref(null)
+const cameraInput = ref(null)
+const videoInput = ref(null)
 const pickerStuck = ref(false)
 let pickerTimer = 0
-let activeInput = null
+
+// 记住 Android 上照片选择器是否曾经无响应，下次「选择图片」直接走兼容模式
+function readCompatFlag() {
+  try {
+    return localStorage.getItem(COMPAT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+function writeCompatFlag() {
+  try {
+    localStorage.setItem(COMPAT_KEY, '1')
+  } catch {
+    /* 隐私模式下忽略 */
+  }
+}
+
+// 若桌面 PWA 容器无法唤起文件选择，可一键跳到 Chrome 打开当前页面
+const chromeOpenUrl = computed(() => {
+  if (!isAndroid || typeof window === 'undefined') return ''
+  const { protocol, host, pathname, search, hash } = window.location
+  if (protocol !== 'https:') return window.location.href
+  const fallback = encodeURIComponent(window.location.href)
+  return `intent://${host}${pathname}${search}${hash}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${fallback};end`
+})
 
 function clearPickerTimer() {
   if (pickerTimer) clearTimeout(pickerTimer)
   pickerTimer = 0
+}
+
+/** 所有输入框常驻 DOM（1px 隐藏而非 display:none），选中文件后统一处理并清空 value */
+function onPickedInput(e) {
+  clearPickerTimer()
+  pickerStuck.value = false
+  const input = e.target
+  const files = Array.from(input.files || [])
+  input.value = ''
+  if (files.length) stageFiles(files)
 }
 
 // ---------- 自研导入面板：选择后先在页内预览、分类、勾选，再确认导入 ----------
@@ -53,6 +102,9 @@ const stagedCounts = computed(() => ({
 }))
 const stagedAllSelected = computed(
   () => stagedCurrent.value.length > 0 && stagedCurrent.value.every((x) => x.selected),
+)
+const stagedEstimate = computed(() =>
+  estimateImportBytes(stagedSelected.value.map((x) => x.file)),
 )
 
 function clearStaged() {
@@ -111,52 +163,51 @@ function confirmStaged() {
   if (importType.value !== 'image') return
   const files = stagedSelected.value.map((x) => x.file)
   if (!files.length) return
-  clearStaged()
-  runImport(files)
+  runImport(files, { fromStaged: true })
 }
 
 /**
- * 在用户手势的同步调用栈里动态创建并点击 input，避免 PWA 因手势过期静默拦截。
+ * 在用户手势的同步调用栈里直接点击常驻 input（避免动态创建/display:none 在部分 WebView 失效）：
  * - photos：accept="image/*"，Android 13+ 直达系统照片选择器（免相册权限）
- * - files：不带 accept，走系统文件管理器，不依赖「照片和视频」权限
+ * - compat：accept="image/*,dummy/allowAndroidCamera"，退回通用选择器，不依赖相册权限
+ * - files：不带 accept，走系统文件管理器
  * - camera：显式 capture，直接拍照
  * - video：预留视频入口，accept="video/*"
  */
 function pickImages(mode = 'photos') {
   if (store.loading) return
-  activeInput?.remove()
   pickerStuck.value = false
-  const input = document.createElement('input')
-  input.type = 'file'
-  input.multiple = mode !== 'camera'
-  if (mode === 'camera') {
-    input.accept = PHOTO_ACCEPT
-    input.capture = 'environment'
-  } else if (mode === 'photos') {
-    input.accept = PHOTO_ACCEPT
-  } else if (mode === 'video') {
-    input.accept = VIDEO_ACCEPT
-  }
-  input.style.cssText = 'display:none'
-  input.addEventListener(
-    'change',
-    () => {
-      clearPickerTimer()
-      const files = Array.from(input.files || [])
-      input.remove()
-      if (activeInput === input) activeInput = null
-      if (files.length) stageFiles(files)
-    },
-    { once: true },
-  )
-  document.body.appendChild(input)
-  activeInput = input
-  input.click()
   clearPickerTimer()
+  let input = null
+  let usingCompat = false
+  if (mode === 'camera') input = cameraInput.value
+  else if (mode === 'video') input = videoInput.value
+  else if (mode === 'files') input = filesInput.value
+  else if (mode === 'compat') {
+    input = compatInput.value
+    usingCompat = true
+  } else if (isAndroid && readCompatFlag()) {
+    input = compatInput.value
+    usingCompat = true
+  } else {
+    input = photoInput.value
+  }
+  if (!input) return
+  input.value = ''
+  try {
+    input.click()
+  } catch {
+    pickerStuck.value = true
+    return
+  }
   if (isMobile || isStandalone) {
+    const wait = isAndroid ? 2000 : 3000
     pickerTimer = setTimeout(() => {
-      if (!document.hidden) pickerStuck.value = true
-    }, 3000)
+      if (document.hidden) return
+      pickerStuck.value = true
+      // 照片选择器静默失败：下次「选择图片」自动切到兼容模式
+      if (isAndroid && mode === 'photos' && !usingCompat) writeCompatFlag()
+    }, wait)
   }
 }
 
@@ -172,47 +223,142 @@ function pickFolder() {
 function onVisibilityChange() {
   if (document.hidden) clearPickerTimer()
 }
-function onWindowBlur() {
-  clearPickerTimer()
-}
 
 // ---------- 导入流程 ----------
 const dragging = ref(false)
-const importing = ref(null) // { index, total, name, imported, duplicated, failed }
+const importing = ref(null) // { phase, index, total, name, imported, duplicated, duplicateImported, failed }
 const importResult = ref(null)
+const duplicateDialog = ref(null) // { files, hashes, duplicates, fromStaged }
 let cancelRequested = false
 
 const progressPct = computed(() => {
   if (!importing.value?.total) return 0
+  if (typeof importing.value.percent === 'number') {
+    return Math.min(100, Math.round(importing.value.percent))
+  }
   return Math.min(100, Math.round((importing.value.index / importing.value.total) * 100))
 })
+
+const STAGE_LABELS = {
+  check: '校验重复',
+  hash: '校验内容',
+  derive: '生成派生图',
+  write: '写入存储',
+  meta: '读取元数据',
+  done: '完成',
+}
+function stageLabel(stage) {
+  return STAGE_LABELS[stage] || ''
+}
 
 function summary(r) {
   const parts = []
   if (r.cancelled) parts.push('已停止')
-  if (r.imported) parts.push(`导入 ${r.imported} 张`)
+  if (r.imported) {
+    parts.push(`导入 ${r.imported} 张${r.duplicateImported ? `（含重复导入 ${r.duplicateImported} 张）` : ''}`)
+  }
   if (r.duplicated) parts.push(`跳过重复 ${r.duplicated} 张`)
   if (r.failed) parts.push(`失败 ${r.failed} 张`)
+  if (r.quotaWarning) parts.push('存储余量可能不足')
   return parts.join(' · ') || '没有可导入的图片'
 }
 
-async function runImport(files) {
+const duplicateMessage = computed(() => {
+  const pending = duplicateDialog.value
+  if (!pending) return ''
+  const list = pending.duplicates
+  const names = list.slice(0, 5).map((d) => d.name)
+  const lines = []
+  if (list.length === 1) {
+    lines.push(`图片「${list[0].name}」已存在于当前导入列表中，是否仍要继续导入？`)
+  } else {
+    lines.push(`以下 ${list.length} 张图片已存在于当前导入列表中：`)
+    for (const name of names) lines.push(`· ${name}`)
+    if (list.length > names.length) lines.push(`…另有 ${list.length - names.length} 张`)
+    lines.push('是否仍要继续导入？')
+  }
+  lines.push('确认继续后，重复图片会导入图库并标注为「重复导入」。')
+  return lines.join('\n')
+})
+
+async function runImport(files, options = {}) {
   const list = Array.from(files || [])
-  if (!list.length || importing.value) return
+  if (!list.length || importing.value || duplicateDialog.value) return
   clearPickerTimer()
   pickerStuck.value = false
   importResult.value = null
   cancelRequested = false
-  importing.value = { index: 0, total: list.length, name: '', imported: 0, duplicated: 0, failed: 0 }
+  importing.value = {
+    phase: 'check',
+    index: 0,
+    total: list.length,
+    name: '',
+    imported: 0,
+    duplicated: 0,
+    duplicateImported: 0,
+    failed: 0,
+    stage: 'check',
+    percent: 0,
+  }
   store.ensurePersistentStorage().catch(() => undefined)
+  let scan
   try {
-    const r = await store.importPicked(list, {
+    scan = await checkImportDuplicates(list, {
       onProgress: (p) => {
-        importing.value = p
+        importing.value = { ...p, phase: 'check' }
       },
       shouldStop: () => cancelRequested,
     })
-    importResult.value = { ...r, total: list.length }
+  } catch (e) {
+    importing.value = null
+    cancelRequested = false
+    show('重复校验失败：' + (e instanceof Error ? e.message : '未知错误'))
+    return
+  }
+  if (scan.cancelled || cancelRequested) {
+    importing.value = null
+    cancelRequested = false
+    show('已取消导入')
+    return
+  }
+  if (scan.duplicates.length) {
+    importing.value = null
+    duplicateDialog.value = {
+      files: list,
+      hashes: scan.hashes,
+      duplicates: scan.duplicates,
+      fromStaged: !!options.fromStaged,
+    }
+    return
+  }
+  if (options.fromStaged) clearStaged()
+  await executeImport(list, { hashes: scan.hashes, allowDuplicates: false })
+}
+
+async function executeImport(files, { hashes = [], allowDuplicates = false } = {}) {
+  cancelRequested = false
+  importing.value = {
+    phase: 'import',
+    index: 0,
+    total: files.length,
+    name: '',
+    imported: 0,
+    duplicated: 0,
+    duplicateImported: 0,
+    failed: 0,
+    stage: 'hash',
+    percent: 0,
+  }
+  try {
+    const r = await store.importPicked(files, {
+      hashes,
+      allowDuplicates,
+      onProgress: (p) => {
+        importing.value = { ...p, phase: 'import' }
+      },
+      shouldStop: () => cancelRequested,
+    })
+    importResult.value = { ...r, total: files.length }
     show(summary(r))
   } catch (e) {
     show(e instanceof Error ? e.message : '导入失败')
@@ -220,6 +366,20 @@ async function runImport(files) {
     importing.value = null
     cancelRequested = false
   }
+}
+
+function cancelDuplicateImport() {
+  if (!duplicateDialog.value) return
+  duplicateDialog.value = null
+  show('已取消导入')
+}
+
+function confirmDuplicateImport() {
+  const pending = duplicateDialog.value
+  if (!pending) return
+  duplicateDialog.value = null
+  if (pending.fromStaged) clearStaged()
+  executeImport(pending.files, { hashes: pending.hashes, allowDuplicates: true })
 }
 
 function cancelImport() {
@@ -282,8 +442,18 @@ const visibleImages = computed(() => {
   return list
 })
 
+const {
+  shown: displayedImages,
+  hasMore: hasMoreImages,
+  loadMore: loadMoreImages,
+  reset: resetPaging,
+} = useProgressiveList(visibleImages, { pageSize: 60 })
+const moreBtn = ref(null)
+useInfiniteSentinel(moreBtn, loadMoreImages)
+
 function setFilter(next) {
   filter.value = next
+  resetPaging()
   exitSelection()
   if (next === 'trash') store.loadTrash()
 }
@@ -357,10 +527,14 @@ async function openBatchTags() {
 
 async function toggleBatchTag(tagId) {
   const add = !batchTagIds.value.includes(tagId)
-  await store.applyTagMany(selectedIds.value, tagId, add)
-  batchTagIds.value = add
-    ? [...batchTagIds.value, tagId]
-    : batchTagIds.value.filter((t) => t !== tagId)
+  try {
+    await store.applyTagMany(selectedIds.value, tagId, add)
+    batchTagIds.value = add
+      ? [...batchTagIds.value, tagId]
+      : batchTagIds.value.filter((t) => t !== tagId)
+  } catch (e) {
+    show(e instanceof Error ? e.message : '批量设置标签失败')
+  }
 }
 
 async function batchDelete() {
@@ -370,14 +544,19 @@ async function batchDelete() {
     return
   }
   const n = selectedIds.value.length
-  await store.softDeleteMany(selectedIds.value)
-  exitSelection()
-  show(`已将 ${n} 张移入回收站`)
+  try {
+    await store.softDeleteMany(selectedIds.value)
+    exitSelection()
+    show(`已将 ${n} 张移入回收站`)
+  } catch (e) {
+    show(e instanceof Error ? e.message : '批量删除失败')
+  }
 }
 
 // ---------- 单图管理 ----------
 const active = ref(null)
 const activeTags = ref([])
+const activeSource = ref('')
 const draft = ref('')
 const confirmAction = ref('') // '' | 'trash' | 'purge'
 const isTrashActive = computed(() => !!active.value?.isDeleted)
@@ -394,6 +573,7 @@ function findImage(id) {
 async function openDetail(img) {
   active.value = img
   draft.value = img.caption || img.captionCandidate || ''
+  activeSource.value = img.sourceUrl || ''
   confirmAction.value = ''
   activeTags.value = await store.tagsForImage(img.id)
 }
@@ -401,6 +581,17 @@ async function openDetail(img) {
 function closeDetail() {
   active.value = null
   confirmAction.value = ''
+}
+
+async function saveSource() {
+  if (!active.value) return
+  try {
+    await store.updateSource(active.value.id, activeSource.value)
+    active.value = findImage(active.value.id)
+    show('来源已保存')
+  } catch (e) {
+    show(e instanceof Error ? e.message : '保存失败')
+  }
 }
 
 async function saveCaption() {
@@ -475,14 +666,26 @@ function onKeydown(e) {
   else if (selecting.value) exitSelection()
 }
 
+const batchSheetRef = ref(null)
+const detailSheetRef = ref(null)
+useDialogFocus(batchSheetRef, {
+  active: () => showBatchTags.value,
+  onClose: () => {
+    showBatchTags.value = false
+  },
+})
+useDialogFocus(detailSheetRef, {
+  active: () => !!active.value,
+  onClose: closeDetail,
+})
+
 // 导入与编辑期间不自动刷新，避免中断长任务或丢失草稿
-useCriticalTask('importing', () => !!importing.value)
+useCriticalTask('importing', () => !!importing.value || !!duplicateDialog.value)
 useCriticalTask('staging', () => staged.value.length > 0)
 useCriticalTask('editing', () => !!active.value || showBatchTags.value || selecting.value)
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange)
-  window.addEventListener('blur', onWindowBlur)
   window.addEventListener('paste', onPaste)
   window.addEventListener('keydown', onKeydown)
   try {
@@ -494,13 +697,10 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
-  window.removeEventListener('blur', onWindowBlur)
   window.removeEventListener('paste', onPaste)
   window.removeEventListener('keydown', onKeydown)
   clearPickerTimer()
   clearStaged()
-  activeInput?.remove()
-  activeInput = null
 })
 </script>
 
@@ -583,6 +783,15 @@ onBeforeUnmount(() => {
           </button>
           <span class="foot-note">图片只保存在本机浏览器，不会上传</span>
         </div>
+
+        <!-- 移动端/PWA 备用选图路径：任一方式能弹出选择器即可 -->
+        <div v-if="isMobile || isStandalone" class="import-alt">
+          <span class="alt-label">弹不出选择器？</span>
+          <button class="link-btn" :disabled="store.loading" @click="pickImages('compat')">兼容相册</button>
+          <button class="link-btn" :disabled="store.loading" @click="pickImages('files')">文件管理器</button>
+          <button class="link-btn" :disabled="store.loading" @click="pickImages('camera')">拍照</button>
+          <a v-if="isAndroid && chromeOpenUrl" class="link-btn" :href="chromeOpenUrl">在 Chrome 中打开</a>
+        </div>
       </template>
 
       <template v-else>
@@ -617,6 +826,13 @@ onBeforeUnmount(() => {
         multiple
         @change="onDirectory"
       />
+
+      <!-- 常驻隐藏输入框：1px 隐藏而非 display:none，兼容对动态 input/display:none 静默失败的 PWA/WebView -->
+      <input ref="photoInput" class="file-input" type="file" accept="image/*" multiple @change="onPickedInput" />
+      <input ref="compatInput" class="file-input" type="file" :accept="COMPAT_ACCEPT" multiple @change="onPickedInput" />
+      <input ref="filesInput" class="file-input" type="file" multiple @change="onPickedInput" />
+      <input ref="cameraInput" class="file-input" type="file" accept="image/*" capture="environment" @change="onPickedInput" />
+      <input ref="videoInput" class="file-input" type="file" accept="video/*" multiple @change="onPickedInput" />
 
       <!-- 自研导入面板：先预览、分类、勾选，再确认导入 -->
       <div v-if="staged.length" class="staging">
@@ -653,11 +869,12 @@ onBeforeUnmount(() => {
         <div class="st-foot">
           <span class="muted small">
             图片 {{ stagedCounts.image }} · 视频 {{ stagedCounts.video }} · 不支持 {{ stagedCounts.other }}
+            <template v-if="stagedEstimate"> · 预计占用约 {{ (stagedEstimate / 1024 / 1024).toFixed(1) }} MB</template>
           </span>
           <button
             v-if="importType === 'image'"
             class="btn sm"
-            :disabled="!stagedSelected.length || store.loading"
+            :disabled="!stagedSelected.length || store.loading || !!importing || !!duplicateDialog"
             @click="confirmStaged"
           >
             导入所选 {{ stagedSelected.length }} 张
@@ -669,21 +886,30 @@ onBeforeUnmount(() => {
       <!-- 导入进度 -->
       <div v-if="importing" class="import-progress">
         <div class="spread ip-head">
-          <b>正在导入 {{ importing.index }} / {{ importing.total }}</b>
+          <b>{{ importing.phase === 'check' ? `正在校验 ${importing.index} / ${importing.total}` : `正在导入 ${importing.index} / ${importing.total}` }}</b>
           <button v-if="!cancelRequested" class="link-btn" @click.stop="cancelImport">停止</button>
           <span v-else class="muted small">正在停止…</span>
         </div>
         <div class="ip-bar"><i :style="{ width: progressPct + '%' }"></i></div>
-        <p class="ip-name">{{ importing.name }}</p>
-        <p class="ip-stats">已导入 {{ importing.imported }} · 重复 {{ importing.duplicated }} · 失败 {{ importing.failed }}</p>
+        <p class="ip-name">{{ importing.name }}<template v-if="importing.stage"> · {{ stageLabel(importing.stage) }}</template></p>
+        <p v-if="importing.phase === 'check'" class="ip-stats">正在比对图片内容哈希与已导入图库…</p>
+        <p v-else class="ip-stats">
+          已导入 {{ importing.imported }} · 重复导入 {{ importing.duplicateImported || 0 }} · 跳过重复 {{ importing.duplicated }} · 失败 {{ importing.failed }}
+        </p>
       </div>
 
-      <!-- 导入结果（仅异常时展开） -->
-      <div v-if="importResult && (importResult.failed || importResult.cancelled)" class="import-result">
+      <!-- 导入结果（仅异常或空间提醒时展开） -->
+      <div
+        v-if="importResult && (importResult.failed || importResult.cancelled || importResult.quotaWarning)"
+        class="import-result"
+      >
         <div class="spread">
           <b>{{ summary(importResult) }}</b>
           <button class="link-btn" @click="importResult = null">关闭</button>
         </div>
+        <p v-if="importResult.quotaWarning" class="muted small">
+          当前浏览器剩余空间可能不足以完成全部导入，建议先导出备份或清理部分图片。
+        </p>
         <ul v-if="importResult.errors.length">
           <li v-for="err in importResult.errors.slice(0, 5)" :key="err">{{ err }}</li>
         </ul>
@@ -693,14 +919,21 @@ onBeforeUnmount(() => {
       </div>
 
       <p v-if="pickerStuck" class="warn">
-        点击后没有弹出选择窗口：Android 13+ 照片选择器无需相册权限；若仍无反应，可直接用下面的免权限方式导入：
+        点击后没有弹出选择窗口：<template v-if="isAndroid">已为你自动切换为「兼容选图」模式，请再点一次「选择图片」；也可以直接用下方按钮。</template>
+        若仍无反应，请改用免权限方式或到 Chrome 打开本站：
         <span class="warn-actions">
+          <button class="link-btn" :disabled="store.loading" @click="pickImages('compat')">
+            兼容相册（推荐）
+          </button>
           <button class="link-btn" :disabled="store.loading" @click="pickImages('files')">
             文件管理器选图（无需相册权限）
           </button>
           <button class="link-btn" :disabled="store.loading" @click="pickImages('camera')">
             拍照导入
           </button>
+          <a v-if="isAndroid && chromeOpenUrl" class="link-btn" :href="chromeOpenUrl">
+            在 Chrome 中打开
+          </a>
         </span>
         如需开启相册权限：安装版权限由 Chrome 管理，请打开 Chrome → ⋮ → 设置 → 网站设置 → 照片和视频，
         允许本站点；若系统设置中存在「应用信息 → 权限」也可开启。数据只保存在当前浏览器内。
@@ -723,9 +956,9 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div v-if="visibleImages.length" class="media-grid">
+    <div v-if="displayedImages.length" class="media-grid">
       <div
-        v-for="img in visibleImages"
+        v-for="img in displayedImages"
         :key="img.id"
         class="media-cell"
         @click="onTileClick(img)"
@@ -737,7 +970,15 @@ onBeforeUnmount(() => {
         />
       </div>
     </div>
-    <div v-else class="empty-state">
+    <button
+      v-if="hasMoreImages"
+      ref="moreBtn"
+      class="btn ghost sm block more-grid-btn"
+      @click="loadMoreImages"
+    >
+      加载更多（已显示 {{ displayedImages.length }} / {{ visibleImages.length }}）
+    </button>
+    <div v-else-if="!visibleImages.length" class="empty-state">
       <span class="es-icon"><AppIcon name="image" :size="26" /></span>
       <h3>{{ filter === 'trash' ? '回收站是空的' : filter === 'all' ? '还没有图片' : '这里还没有内容' }}</h3>
       <p v-if="filter === 'all'">点击上方「选择图片」，把本地图片导入图库后开始刷图。</p>
@@ -782,11 +1023,20 @@ onBeforeUnmount(() => {
 
     <!-- 批量标签弹层 -->
     <div v-if="showBatchTags" class="sheet-mask" @click.self="showBatchTags = false">
-      <div class="sheet">
+      <div
+        ref="batchSheetRef"
+        class="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="batch-tag-title"
+        tabindex="-1"
+      >
         <div class="sheet-grabber"></div>
         <div class="sheet-head">
-          <span class="sheet-title">为 {{ selectedIds.length }} 张图片设置标签</span>
-          <button class="sheet-close" @click="showBatchTags = false"><AppIcon name="close" :size="16" /></button>
+          <span id="batch-tag-title" class="sheet-title">为 {{ selectedIds.length }} 张图片设置标签</span>
+          <button class="sheet-close" aria-label="关闭" @click="showBatchTags = false">
+            <AppIcon name="close" :size="16" />
+          </button>
         </div>
         <div v-if="store.tags.length" class="chips">
           <button
@@ -810,10 +1060,17 @@ onBeforeUnmount(() => {
 
     <!-- 单图管理弹层 -->
     <div v-if="active" class="sheet-mask" @click.self="closeDetail">
-      <div class="sheet">
+      <div
+        ref="detailSheetRef"
+        class="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="library-detail-title"
+        tabindex="-1"
+      >
         <div class="sheet-grabber"></div>
         <div class="sheet-head">
-          <span class="sheet-title">{{ isTrashActive ? '回收站中的图片' : '图片管理' }}</span>
+          <span id="library-detail-title" class="sheet-title">{{ isTrashActive ? '回收站中的图片' : '图片管理' }}</span>
           <button class="sheet-close" aria-label="关闭" @click="closeDetail">
             <AppIcon name="close" :size="16" />
           </button>
@@ -856,6 +1113,14 @@ onBeforeUnmount(() => {
             <p v-else class="muted small">还没有标签，去「标签」页创建。</p>
           </div>
 
+          <div class="sheet-section">
+            <div class="sheet-label">来源链接（可选，用于来源筛选与追溯）</div>
+            <div class="source-row">
+              <input v-model="activeSource" placeholder="https://…" enterkeyhint="done" />
+              <button class="btn sm ghost" @click="saveSource">保存</button>
+            </div>
+          </div>
+
           <div v-if="confirmAction === 'trash'" class="confirm-bar">
             <span>确定删除？可在回收站恢复。</span>
             <div class="row">
@@ -888,11 +1153,26 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </div>
+
+    <!-- 导入重复确认：仅在触发导入时出现，取消保留当前待导入列表 -->
+    <ConfirmDialog
+      :open="!!duplicateDialog"
+      title="检测到重复图片"
+      :message="duplicateMessage"
+      cancel-text="取消导入"
+      confirm-text="确认继续导入"
+      @cancel="cancelDuplicateImport"
+      @confirm="confirmDuplicateImport"
+    />
   </div>
 </template>
 
 <style scoped>
 .page { padding-bottom: calc(var(--content-bottom) + 76px); }
+.more-grid-btn { margin-top: 10px; }
+.source-row { display: flex; gap: 8px; }
+.source-row input { flex: 1; min-width: 0; }
+.source-row .btn { flex: none; }
 
 /* 导入区 */
 .import-card {
@@ -1073,7 +1353,19 @@ onBeforeUnmount(() => {
   margin-top: 2px;
 }
 .foot-note { font-size: 11.5px; color: var(--text-3); }
-.file-input { position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; border: 0; opacity: 0; pointer-events: none; }
+.import-alt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 6px 6px 2px;
+  border-top: 1px dashed var(--line);
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.import-alt .link-btn { font-size: 11.5px; text-decoration: underline; }
+.file-input { position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; border: 0; opacity: 0; pointer-events: none; overflow: hidden; }
 
 .import-progress {
   margin-top: 10px;

@@ -40,6 +40,7 @@ const paths = {
   grid3: '<rect x="3.6" y="3.6" width="6.8" height="6.8" rx="1.8"/><rect x="13.6" y="3.6" width="6.8" height="6.8" rx="1.8"/><rect x="3.6" y="13.6" width="6.8" height="6.8" rx="1.8"/><rect x="13.6" y="13.6" width="6.8" height="6.8" rx="1.8"/>',
   expand: '<path d="M9 4.5H4.5V9"/><path d="M15 4.5h4.5V9"/><path d="M9 19.5H4.5V15"/><path d="M15 19.5h4.5V15"/>',
   filter: '<path d="M4 6h16"/><path d="M7.5 12h9"/><path d="M10.5 18h3"/>',
+  merge: '<path d="M7 5v5a4 4 0 0 0 4 4h6"/><path d="m14 11 3 3-3 3"/><path d="M7 19v-5"/>',
   spinner: '<path d="M12 3.2a8.8 8.8 0 1 0 8.8 8.8" />',
 }
 </script>

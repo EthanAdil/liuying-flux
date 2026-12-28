@@ -84,4 +84,17 @@ describe('store 分段补货', () => {
     expect(await store.maybeRefreshFeed()).toBe(false)
     expect(buildFeedMock).toHaveBeenCalledTimes(1)
   })
+
+  it('检索结果进入刷图时过滤失效 ID，并回退到相邻有效图片', () => {
+    const store = useAppStore()
+    store.images = [{ id: 1 }, { id: 2 }]
+    store.pendingFeed = { ids: [99, 1, 2], startIndex: 0 }
+    const first = store.consumePendingFeed()
+    expect(first).toBe(1)
+    expect(store.feed).toEqual([1])
+    expect(store.bag.remaining()).toEqual([2])
+
+    store.pendingFeed = { ids: [99, 98], startIndex: 0 }
+    expect(store.consumePendingFeed()).toBeNull()
+  })
 })

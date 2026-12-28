@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useToast } from '@/composables/useToast'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { BASE_URL } from '@/config'
 import AppIcon from '@/components/AppIcon.vue'
 import ZoomableImage from '@/components/ZoomableImage.vue'
@@ -12,6 +13,20 @@ const selectedTag = ref('')
 const query = ref('')
 const showFilter = ref(false)
 const lightbox = ref(null)
+const filterRef = ref(null)
+const lightboxRef = ref(null)
+useDialogFocus(filterRef, {
+  active: () => showFilter.value,
+  onClose: () => {
+    showFilter.value = false
+  },
+})
+useDialogFocus(lightboxRef, {
+  active: () => !!lightbox.value,
+  onClose: () => {
+    lightbox.value = null
+  },
+})
 
 const VIEW_KEY = 'flux.gallery.view'
 const view = ref(localStorage.getItem(VIEW_KEY) === 'full' ? 'full' : 'grid')
@@ -240,11 +255,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   <div class="gallery" :class="{ 'full-mode': view === 'full' }">
     <!-- 顶部工具条：悬浮在图片/瀑布流之上，不占用独立布局高度 -->
     <div class="toolbar" :class="{ hidden: view === 'full' && !chromeVisible }">
-      <button class="title" @click="showFilter = !showFilter">
-        <AppIcon name="sparkles" :size="16" />
-        发现图库
-        <AppIcon name="chevronDown" :size="14" class="chev" />
-      </button>
       <div class="tools">
         <span class="count">{{ filtered.length }} 张</span>
         <div class="seg">
@@ -379,15 +389,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             </button>
           </div>
         </div>
-
-        <button
-          v-if="!chromeVisible"
-          class="show-info"
-          @click.stop="chromeVisible = true"
-        >
-          <AppIcon name="chevronDown" :size="15" />
-          显示信息
-        </button>
       </template>
       <div v-else-if="!loading" class="empty">
         <span class="es-icon"><AppIcon name="sparkles" :size="26" /></span>
@@ -399,7 +400,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
     <!-- 筛选浮层（两视图共用） -->
     <transition name="slide">
-      <div v-if="showFilter" class="filter-panel" @wheel.stop>
+      <div
+        v-if="showFilter"
+        ref="filterRef"
+        class="filter-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="发现图库筛选"
+        tabindex="-1"
+        @wheel.stop
+      >
         <div class="filter-head">
           <h2>发现图库</h2>
           <button class="icon-btn" aria-label="关闭筛选" @click="showFilter = false">
@@ -430,7 +440,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     </transition>
 
     <!-- 灯箱（两视图共用）：虚化层铺底，主图铺满整屏，信息悬浮在底部 -->
-    <div v-if="lightbox" class="lightbox">
+    <div
+      v-if="lightbox"
+      ref="lightboxRef"
+      class="lightbox"
+      role="dialog"
+      aria-modal="true"
+      aria-label="查看大图"
+      tabindex="-1"
+    >
       <img
         class="lb-blur"
         :src="lightbox.imageUrl"
@@ -473,7 +491,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   z-index: 10;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   padding: calc(8px + var(--safe-top)) 10px 8px;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.74) 0%, rgba(0, 0, 0, 0.36) 58%, rgba(0, 0, 0, 0) 100%);
@@ -483,24 +501,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .toolbar > * { pointer-events: auto; }
 .toolbar.hidden { opacity: 0; transform: translateY(-8px); }
 .toolbar.hidden > * { pointer-events: none; }
-.title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--glass-border);
-  border-radius: 999px;
-  background: var(--glass);
-  color: #fff;
-  font-size: 13px;
-  font-weight: 650;
-  backdrop-filter: blur(16px) saturate(1.4);
-  -webkit-backdrop-filter: blur(16px) saturate(1.4);
-  transition: background 0.15s ease, transform 0.14s ease;
-}
-.title:active { background: var(--glass-strong); transform: scale(0.97); }
-.title .chev { color: rgba(255, 255, 255, 0.7); }
 .tools { display: flex; align-items: center; gap: 6px; }
 .count {
   font-size: 11.5px;
@@ -776,27 +776,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
-.show-info {
-  position: absolute;
-  left: 50%;
-  bottom: var(--content-bottom);
-  z-index: 6;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 44px;
-  padding: 0 18px;
-  border: 1px solid var(--glass-border);
-  border-radius: 999px;
-  background: var(--glass-strong);
-  color: var(--bottom-text);
-  font-size: var(--bottom-font-btn);
-  white-space: nowrap;
-  backdrop-filter: blur(16px) saturate(1.4);
-  -webkit-backdrop-filter: blur(16px) saturate(1.4);
-}
-
 .empty {
   position: absolute;
   inset: 0;
@@ -934,7 +913,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 @media (max-width: 430px) {
   .count { display: none; }
   .toolbar { padding-left: 8px; padding-right: 8px; }
-  .title { padding: 0 11px; font-size: 12.5px; gap: 4px; }
   .seg button { padding: 0 10px; font-size: 12px; gap: 3px; }
   .tools { gap: 4px; }
 }

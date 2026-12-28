@@ -1,6 +1,14 @@
 import { db } from './db'
 import { generateCaption, readTakenAt } from './captioner'
-import { deleteFile, dominantColor, makeDerivatives, readFile, sha256, storageUsage, writeFile } from './storage'
+import {
+  deleteFile,
+  dominantColor,
+  makeDerivatives,
+  readFile,
+  sha256File,
+  storageUsage,
+  writeFile,
+} from './storage'
 
 const SUPPORTED = /^image\/(jpeg|png|webp|gif|heic|heif)$/i
 const EXT_MIME = {
@@ -62,6 +70,66 @@ export function classifyPickedFiles(files) {
 }
 
 /**
+ * 导入前重复检测：前端分块计算每个待导入图片的 SHA-256 内容哈希，
+ * 与已完成写入图库的图片记录比对（暂存/失败/未写入完成的文件不参与比对）。
+ * 返回与输入文件顺序对齐的 hashes，供后续导入阶段复用，避免重复读取。
+ */
+export async function checkImportDuplicates(files, hooks = {}) {
+  const { onProgress, shouldStop } = hooks
+  const list = Array.from(files || [])
+  const existingByHash = new Map()
+  for (const img of await db.allImages()) {
+    if (img?.hash && !existingByHash.has(img.hash)) existingByHash.set(img.hash, img)
+  }
+  const hashes = new Array(list.length).fill('')
+  const duplicates = []
+  let cancelled = false
+  const total = list.length
+
+  for (let i = 0; i < total; i++) {
+    const file = list[i]
+    if (shouldStop?.()) {
+      cancelled = true
+      break
+    }
+    if (!isSupportedImage(file)) continue
+    const report = (stageProgress) => {
+      onProgress?.({
+        index: i + 1,
+        total,
+        name: file.name,
+        stage: 'check',
+        stageProgress,
+        percent: total ? Math.min(100, ((i + Math.min(1, stageProgress)) / total) * 100) : 0,
+      })
+    }
+    report(0)
+    try {
+      const hash = await sha256File(file, { onProgress: (p) => report(p) })
+      if (shouldStop?.()) {
+        cancelled = true
+        break
+      }
+      hashes[i] = hash
+      const hit = existingByHash.get(hash)
+      if (hit) {
+        duplicates.push({
+          index: i,
+          name: file.name,
+          hash,
+          existingId: hit.id ?? null,
+          existingName: hit.originalName || '',
+        })
+      }
+    } catch {
+      // 哈希失败不纳入重复结果，导入阶段会重新计算并给出对应错误
+      report(1)
+    }
+  }
+  return { cancelled, hashes, duplicates }
+}
+
+/**
  * 派生图规格：
  * - small 1200px：即使 9:16 竖图在 3x 屏两列网格（约 636 物理像素宽）下也无需放大
  * - medium 1920px：虚化背景、预加载与兜底展示，高画质编码
@@ -73,6 +141,17 @@ const DERIVATIVE_SPECS = {
 
 /** 派生资源版本：低于该版本的历史图片会在后台按原图重新生成 */
 export const DERIVED_VERSION = 2
+
+const ESTIMATE_RATIO = 1.6 // 原图 + 两档 WebP 派生图的保守体积估算倍率
+
+/** 导入前总占用估算（仅统计支持的图片文件） */
+export function estimateImportBytes(files) {
+  let sum = 0
+  for (const file of Array.from(files || [])) {
+    if (isSupportedImage(file)) sum += (file.size || 0) * ESTIMATE_RATIO
+  }
+  return Math.round(sum)
+}
 
 export async function collectFromDirectory(handle) {
   const out = []
@@ -112,27 +191,93 @@ function pathsOf(hash) {
   }
 }
 
-async function importOne(file) {
-  const buffer = await file.arrayBuffer()
-  const hash = await sha256(buffer)
-  if (await db.getImageByHash(hash)) return 'duplicate'
+/** 查找可复用的同哈希图片资源；确认原图与派生图都仍在 OPFS 才复用 */
+async function findReusableAsset(images) {
+  for (const img of images || []) {
+    if (!img?.fileHandle || !img.thumbSmall || !img.thumbMedium) continue
+    if (!img.width || !img.height) continue
+    try {
+      await Promise.all([
+        readFile(img.fileHandle),
+        readFile(img.thumbSmall),
+        readFile(img.thumbMedium),
+      ])
+      return img
+    } catch {
+      /* 资源缺失时继续尝试其他同哈希记录或走完整导入流程 */
+    }
+  }
+  return null
+}
+
+async function importOne(file, hooks = {}) {
+  const { onStage, shouldStop, knownHash, allowDuplicates } = hooks
+  onStage?.('hash', knownHash ? 1 : 0)
+  // 分块流式计算哈希，避免大文件整体读入内存；导入前预检已算过时直接复用
+  const hash = knownHash || (await sha256File(file, { onProgress: (p) => onStage?.('hash', p) }))
+  if (shouldStop?.()) return { status: 'cancelled', bytesWritten: 0 }
+  const existing = await db.getImagesByHash(hash)
+  const duplicate = existing.length > 0
+  if (duplicate && !allowDuplicates) return { status: 'duplicate', bytesWritten: 0 }
+
+  if (duplicate) {
+    // 同内容哈希的 OPFS 路径一致，复用已写入的原图与派生图，避免重复占用空间
+    const source = await findReusableAsset(existing)
+    if (source) {
+      const captionCandidate = source.captionCandidate ?? ''
+      await db.addImage({
+        hash,
+        mime: source.mime || mimeOf(file),
+        width: source.width,
+        height: source.height,
+        size: file.size ?? source.size ?? 0,
+        originalName: file.name,
+        fileHandle: source.fileHandle,
+        thumbSmall: source.thumbSmall,
+        thumbMedium: source.thumbMedium,
+        derivedVersion: source.derivedVersion || 1,
+        caption: '',
+        captionCandidate,
+        captionSource: source.captionSource ?? '',
+        captionStatus: captionCandidate ? 'candidate' : 'empty',
+        dominantColor: source.dominantColor || '#888888',
+        sourceUrl: '',
+        isFavorite: 0,
+        isDeleted: 0,
+        isDuplicate: 1,
+        duplicateOf: source.duplicateOf || source.id || null,
+        viewCount: 0,
+        lastViewedAt: 0,
+        takenAt: source.takenAt ?? null,
+        importedAt: Date.now(),
+      })
+      onStage?.('done', 1)
+      return { status: 'ok', duplicate: true, bytesWritten: 0 }
+    }
+  }
 
   const mime = mimeOf(file)
-  const blob = new Blob([buffer], { type: mime })
+  const blob = new Blob([file], { type: mime })
+  onStage?.('derive', 0)
   // 以原图为唯一来源一次生成派生图，并记录真实像素尺寸（旧版误记了压缩后的尺寸）
   const derived = await makeDerivatives(blob, DERIVATIVE_SPECS)
+  if (shouldStop?.()) return { status: 'cancelled', bytesWritten: 0 }
 
   const { base, small: smallPath, medium: mediumPath } = pathsOf(hash)
   const originalPath = `${base}.${extOf(mime)}`
   const written = []
 
   try {
+    onStage?.('write', 0)
     await writeFile(originalPath, blob)
     written.push(originalPath)
+    onStage?.('write', 0.35)
     await writeFile(smallPath, derived.small.blob)
     written.push(smallPath)
+    onStage?.('write', 0.65)
     await writeFile(mediumPath, derived.medium.blob)
     written.push(mediumPath)
+    onStage?.('meta', 0.9)
 
     const candidate = await generateCaption(blob, file.name)
     const color = await dominantColor(derived.small.blob)
@@ -156,17 +301,24 @@ async function importOne(file) {
       sourceUrl: '',
       isFavorite: 0,
       isDeleted: 0,
+      isDuplicate: duplicate ? 1 : 0,
+      duplicateOf: duplicate ? existing[0]?.duplicateOf || existing[0]?.id || null : null,
       viewCount: 0,
       lastViewedAt: 0,
       takenAt: await readTakenAt(blob),
       importedAt: Date.now(),
     })
-    return 'ok'
+    onStage?.('done', 1)
+    return {
+      status: 'ok',
+      duplicate,
+      bytesWritten: blob.size + derived.small.blob.size + derived.medium.blob.size,
+    }
   } catch (err) {
     // 写库失败或中途异常时回收已写入的派生文件，避免留下孤儿文件；
-    // 若并发导入已写入同 hash 记录，则保留共用文件，避免误删另一标签页的数据
-    const exists = await db.getImageByHash(hash).catch(() => undefined)
-    if (!exists) {
+    // 若已有同 hash 记录或并发导入写入，则保留共用文件，避免误删其他记录的数据
+    const refs = await db.getImagesByHash(hash).catch(() => [])
+    if (!refs.length) {
       for (const path of written) await deleteFile(path)
     }
     throw err
@@ -198,26 +350,47 @@ export async function upgradeImageAssets(image) {
 }
 
 export async function importFiles(files, hooks = {}) {
-  const { onProgress, shouldStop } = hooks
-  const result = { imported: 0, duplicated: 0, failed: 0, errors: [], cancelled: false }
+  const { onProgress, shouldStop, hashes = [], allowDuplicates = false } = hooks
+  const list = Array.from(files || [])
+  const result = {
+    imported: 0,
+    duplicated: 0,
+    duplicateImported: 0,
+    failed: 0,
+    errors: [],
+    cancelled: false,
+    bytesImported: 0,
+    estimatedBytes: estimateImportBytes(list),
+    quotaWarning: false,
+  }
   const { quota, usage } = await storageUsage()
   let remaining = quota > 0 ? quota - usage : Number.POSITIVE_INFINITY
-  const total = files.length
+  if (Number.isFinite(remaining) && remaining < MIN_FREE_BYTES + result.estimatedBytes) {
+    result.quotaWarning = true
+  }
+  const total = list.length
 
   for (let i = 0; i < total; i++) {
-    const file = files[i]
+    const file = list[i]
     if (shouldStop?.()) {
       result.cancelled = true
       break
     }
-    onProgress?.({
-      index: i + 1,
-      total,
-      name: file.name,
-      imported: result.imported,
-      duplicated: result.duplicated,
-      failed: result.failed,
-    })
+    const report = (stage, stageProgress = 0) => {
+      onProgress?.({
+        index: i + 1,
+        total,
+        name: file.name,
+        imported: result.imported,
+        duplicated: result.duplicated,
+        duplicateImported: result.duplicateImported,
+        failed: result.failed,
+        stage,
+        stageProgress,
+        percent: total ? Math.min(100, ((i + Math.min(1, stageProgress)) / total) * 100) : 0,
+      })
+    }
+    report('hash', 0)
     if (!isSupportedImage(file)) {
       result.failed++
       result.errors.push(`${file.name}: 不支持的格式`)
@@ -228,12 +401,26 @@ export async function importFiles(files, hooks = {}) {
       result.errors.push(`${file.name}: 存储空间不足`)
       continue
     }
-    remaining -= file.size * 2
     try {
-      const status = await importOne(file)
-      if (status === 'ok') result.imported++
-      else if (status === 'duplicate') result.duplicated++
-      else result.failed++
+      const res = await importOne(file, {
+        onStage: report,
+        shouldStop,
+        knownHash: Array.isArray(hashes) ? hashes[i] : '',
+        allowDuplicates,
+      })
+      if (res.status === 'ok') {
+        result.imported++
+        if (res.duplicate) result.duplicateImported++
+        result.bytesImported += res.bytesWritten
+        remaining -= res.bytesWritten
+      } else if (res.status === 'duplicate') {
+        result.duplicated++
+      } else if (res.status === 'cancelled') {
+        result.cancelled = true
+        break
+      } else {
+        result.failed++
+      }
     } catch (e) {
       result.failed++
       result.errors.push(`${file.name}: ${e instanceof Error ? e.message : '未知错误'}`)

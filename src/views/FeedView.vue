@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { useImageUrl } from '@/composables/useImageUrl'
+import { getFeedReason } from '@/services/recommender'
+import { buildPreloadPaths, getDeviceMemory } from '@/composables/useFeedPreload'
 import CaptionOverlay from '@/components/CaptionOverlay.vue'
 import ImageDetailSheet from '@/components/ImageDetailSheet.vue'
 import PreloadImage from '@/components/PreloadImage.vue'
@@ -62,27 +64,27 @@ const HINT_KEY = 'flux.feed.hint.v3'
 const hintVisible = ref(false)
 let hintTimer = 0
 
-// 预加载：前后相邻原图（正反向切图都即切即清晰）+ 相邻中图（虚化背景与兜底）
+// 预加载：按设备内存与图片像素量自适应选择原图/中图，配合 PreloadImage 队列限制并发解码
+const imagesById = computed(() => new Map(store.images.map((img) => [img.id, img])))
 const preloadPaths = computed(() => {
   if (!activeImage.value) return []
   const idx = store.feed.indexOf(activeImage.value.id)
   if (idx < 0) return []
-  const pick = (i) => store.images.find((img) => img.id === store.feed[i])
-  const out = []
-  const next = pick(idx + 1)
-  if (next) {
-    out.push(next.fileHandle || next.thumbMedium)
-    out.push(next.thumbMedium)
-  }
-  const next2 = pick(idx + 2)
-  if (next2?.thumbMedium) out.push(next2.thumbMedium)
-  const prev = pick(idx - 1)
-  if (prev) {
-    out.push(prev.fileHandle || prev.thumbMedium)
-    out.push(prev.thumbMedium)
-  }
-  return Array.from(new Set(out.filter(Boolean)))
+  return buildPreloadPaths({
+    activeIndex: idx,
+    feedIds: store.feed,
+    imagesById: imagesById.value,
+    deviceMemory: getDeviceMemory(),
+  })
 })
+
+let zoomSignal = false
+function onPhotoZoom() {
+  zoomSignal = true
+}
+const activeReason = computed(() =>
+  activeId.value != null && store.feedMode === 'personal' ? getFeedReason(activeId.value) : '',
+)
 
 let tagSeq = 0
 async function loadTags() {
@@ -124,6 +126,7 @@ async function advance() {
     closeSheet()
     navDir.value = 'next'
     const prevId = activeId.value
+    const zoomed = zoomSignal
     const dwell = Date.now() - enteredAt.value
     let next = store.nextImage()
     if (next === undefined) {
@@ -137,6 +140,7 @@ async function advance() {
     }
     // 先切换画面，事件写入异步落盘，不阻塞切图手感
     setActive(next)
+    zoomSignal = false
     enteredAt.value = Date.now()
     chromeVisible.value = true
     loadTags()
@@ -145,6 +149,7 @@ async function advance() {
         imageId: prevId,
         type: dwell < 1000 ? 'skip' : 'view',
         dwellMs: dwell,
+        zoomed,
       }).catch(() => undefined)
     }
   } finally {
@@ -159,10 +164,14 @@ async function goBack() {
   const idx = store.feed.indexOf(activeId.value ?? -1)
   if (idx > 0) {
     navDir.value = 'prev'
-    setActive(store.feed[idx - 1])
+    const targetId = store.feed[idx - 1]
+    setActive(targetId)
+    zoomSignal = false
     enteredAt.value = Date.now()
     chromeVisible.value = true
     loadTags()
+    // 回看上一张作为独立正向反馈信号
+    store.recordEvent({ imageId: targetId, type: 'revisit', dwellMs: 0 }).catch(() => undefined)
   }
 }
 
@@ -217,6 +226,16 @@ async function confirmCaption(text) {
   show('配文已保存')
 }
 
+async function updateSource(url) {
+  if (activeId.value == null) return
+  try {
+    await store.updateSource(activeId.value, url)
+    show('来源已保存')
+  } catch (e) {
+    show(e instanceof Error ? e.message : '保存失败')
+  }
+}
+
 async function toggleFav() {
   if (!activeImage.value) return
   try {
@@ -229,6 +248,7 @@ async function toggleFav() {
 async function toggleMode() {
   await store.resetFeed(store.feedMode === 'random' ? 'personal' : 'random')
   navDir.value = 'next'
+  zoomSignal = false
   setActive(store.nextImage() ?? null)
   closeSheet()
   enteredAt.value = Date.now()
@@ -288,6 +308,7 @@ watch(() => store.images.length, async () => {
         @tap="onPhotoTap"
         @double-tap="onPhotoDoubleTap"
         @swipe="onPhotoSwipe"
+        @zoom="onPhotoZoom"
       />
 
       <!-- 顶部：模式与进度，轻量浮层 -->
@@ -334,15 +355,6 @@ watch(() => store.images.length, async () => {
         </button>
       </div>
 
-      <button
-        v-if="!chromeVisible"
-        class="show-info"
-        @click.stop="chromeVisible = true"
-      >
-        <AppIcon name="chevronDown" :size="15" />
-        显示信息
-      </button>
-
       <Transition name="hint">
         <div v-if="hintVisible" class="hint" @click="dismissHint">
           <AppIcon name="arrowUp" :size="16" />
@@ -361,10 +373,12 @@ watch(() => store.images.length, async () => {
         :all-tags="store.tags"
         :start-editing="sheetEdit"
         :focus="sheetFocus"
+        :reason="activeReason"
         @close="closeSheet"
         @confirm="confirmCaption"
         @set-tags="setTags"
         @toggle-fav="toggleFav"
+        @update-source="updateSource"
       />
     </template>
 
@@ -493,27 +507,6 @@ watch(() => store.images.length, async () => {
 }
 .rail-btn:active { transform: scale(0.92); background: var(--glass-strong); }
 .rail-btn.on { color: var(--accent); }
-
-.show-info {
-  position: absolute;
-  left: 50%;
-  bottom: var(--content-bottom);
-  z-index: 6;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 44px;
-  padding: 0 18px;
-  border: 1px solid var(--glass-border);
-  border-radius: 999px;
-  background: var(--glass-strong);
-  color: var(--bottom-text);
-  font-size: var(--bottom-font-btn);
-  white-space: nowrap;
-  backdrop-filter: blur(16px) saturate(1.4);
-  -webkit-backdrop-filter: blur(16px) saturate(1.4);
-}
 
 .hint {
   position: absolute;

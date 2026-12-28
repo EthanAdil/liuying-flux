@@ -468,3 +468,15 @@ button.chip:active { transform: scale(0.97); }
   .page-head { margin: -20px calc(var(--page-pad) * -1) 16px; padding-left: var(--page-pad); padding-right: var(--page-pad); }
   .media-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
 }
+
+/* ---------- 减少动态效果偏好 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
