@@ -1,6 +1,6 @@
 import { db } from './db'
 import { generateCaption, readTakenAt } from './captioner'
-import { dominantColor, makeDerivatives, readFile, sha256, storageUsage, writeFile } from './storage'
+import { deleteFile, dominantColor, makeDerivatives, readFile, sha256, storageUsage, writeFile } from './storage'
 
 const SUPPORTED = /^image\/(jpeg|png|webp|gif|heic|heif)$/i
 const EXT_MIME = {
@@ -123,40 +123,54 @@ async function importOne(file) {
   const derived = await makeDerivatives(blob, DERIVATIVE_SPECS)
 
   const { base, small: smallPath, medium: mediumPath } = pathsOf(hash)
-  const originalPath = `${base}.${extOf(file.type)}`
+  const originalPath = `${base}.${extOf(mime)}`
+  const written = []
 
-  await writeFile(originalPath, blob)
-  await writeFile(smallPath, derived.small.blob)
-  await writeFile(mediumPath, derived.medium.blob)
+  try {
+    await writeFile(originalPath, blob)
+    written.push(originalPath)
+    await writeFile(smallPath, derived.small.blob)
+    written.push(smallPath)
+    await writeFile(mediumPath, derived.medium.blob)
+    written.push(mediumPath)
 
-  const candidate = await generateCaption(blob, file.name)
-  const color = await dominantColor(derived.small.blob)
+    const candidate = await generateCaption(blob, file.name)
+    const color = await dominantColor(derived.small.blob)
 
-  await db.addImage({
-    hash,
-    mime,
-    width: derived.width,
-    height: derived.height,
-    size: file.size,
-    originalName: file.name,
-    fileHandle: originalPath,
-    thumbSmall: smallPath,
-    thumbMedium: mediumPath,
-    derivedVersion: DERIVED_VERSION,
-    caption: '',
-    captionCandidate: candidate?.text ?? '',
-    captionSource: candidate?.source ?? '',
-    captionStatus: candidate ? 'candidate' : 'empty',
-    dominantColor: color,
-    sourceUrl: '',
-    isFavorite: 0,
-    isDeleted: 0,
-    viewCount: 0,
-    lastViewedAt: 0,
-    takenAt: await readTakenAt(blob),
-    importedAt: Date.now(),
-  })
-  return 'ok'
+    await db.addImage({
+      hash,
+      mime,
+      width: derived.width,
+      height: derived.height,
+      size: file.size,
+      originalName: file.name,
+      fileHandle: originalPath,
+      thumbSmall: smallPath,
+      thumbMedium: mediumPath,
+      derivedVersion: DERIVED_VERSION,
+      caption: '',
+      captionCandidate: candidate?.text ?? '',
+      captionSource: candidate?.source ?? '',
+      captionStatus: candidate ? 'candidate' : 'empty',
+      dominantColor: color,
+      sourceUrl: '',
+      isFavorite: 0,
+      isDeleted: 0,
+      viewCount: 0,
+      lastViewedAt: 0,
+      takenAt: await readTakenAt(blob),
+      importedAt: Date.now(),
+    })
+    return 'ok'
+  } catch (err) {
+    // 写库失败或中途异常时回收已写入的派生文件，避免留下孤儿文件；
+    // 若并发导入已写入同 hash 记录，则保留共用文件，避免误删另一标签页的数据
+    const exists = await db.getImageByHash(hash).catch(() => undefined)
+    if (!exists) {
+      for (const path of written) await deleteFile(path)
+    }
+    throw err
+  }
 }
 
 /**

@@ -1,28 +1,52 @@
 import { openDB } from 'idb'
 
+export const DB_NAME = 'dilidili'
+export const DB_VERSION = 2
+/** view/skip 事件保留天数；like/favorite 永久保留，避免影响收藏画像口径 */
+export const EVENT_RETENTION_DAYS = 180
+
+/**
+ * 按版本递增的 schema 迁移：旧库打开时按 oldVersion→newVersion 逐级补齐，
+ * 后续新增字段/索引只需追加一个迁移函数并提升 DB_VERSION。
+ */
+const MIGRATIONS = [
+  // v1：初始表结构
+  (db) => {
+    const images = db.createObjectStore('images', { keyPath: 'id', autoIncrement: true })
+    images.createIndex('hash', 'hash', { unique: true })
+    images.createIndex('importedAt', 'importedAt')
+    images.createIndex('isDeleted', 'isDeleted')
+
+    const tags = db.createObjectStore('tags', { keyPath: 'id', autoIncrement: true })
+    tags.createIndex('name', 'name', { unique: true })
+
+    const imageTags = db.createObjectStore('imageTags', { keyPath: ['imageId', 'tagId'] })
+    imageTags.createIndex('imageId', 'imageId')
+    imageTags.createIndex('tagId', 'tagId')
+
+    const events = db.createObjectStore('events', { keyPath: 'id', autoIncrement: true })
+    events.createIndex('imageId', 'imageId')
+    events.createIndex('createdAt', 'createdAt')
+
+    db.createObjectStore('settings', { keyPath: 'key' })
+  },
+  // v2：补充维护/统计所需索引（事件类型、派生图版本）
+  (db, tx) => {
+    tx.objectStore('events').createIndex('type', 'type')
+    tx.objectStore('images').createIndex('derivedVersion', 'derivedVersion')
+  },
+]
+
 let dbPromise = null
 
 export function getDB() {
   if (!dbPromise) {
-    dbPromise = openDB('dilidili', 1, {
-      upgrade(db) {
-        const images = db.createObjectStore('images', { keyPath: 'id', autoIncrement: true })
-        images.createIndex('hash', 'hash', { unique: true })
-        images.createIndex('importedAt', 'importedAt')
-        images.createIndex('isDeleted', 'isDeleted')
-
-        const tags = db.createObjectStore('tags', { keyPath: 'id', autoIncrement: true })
-        tags.createIndex('name', 'name', { unique: true })
-
-        const imageTags = db.createObjectStore('imageTags', { keyPath: ['imageId', 'tagId'] })
-        imageTags.createIndex('imageId', 'imageId')
-        imageTags.createIndex('tagId', 'tagId')
-
-        const events = db.createObjectStore('events', { keyPath: 'id', autoIncrement: true })
-        events.createIndex('imageId', 'imageId')
-        events.createIndex('createdAt', 'createdAt')
-
-        db.createObjectStore('settings', { keyPath: 'key' })
+    dbPromise = openDB(DB_NAME, DB_VERSION, {
+      upgrade(db, oldVersion, newVersion, tx) {
+        for (let v = oldVersion + 1; v <= newVersion; v++) {
+          const migrate = MIGRATIONS[v - 1]
+          if (migrate) migrate(db, tx)
+        }
       },
     })
   }
@@ -48,14 +72,15 @@ export const db = {
   async deleteImage(id) {
     await (await getDB()).delete('images', id)
   },
-  /** 彻底删除图片时清理关联：标签关联与浏览事件一并移除，避免孤儿数据 */
-  async deleteImageRelations(imageId) {
+  /** 彻底删除图片：元数据、标签关联与浏览事件在同一事务内移除，避免半完成状态 */
+  async deleteImageCompletely(imageId) {
     const d = await getDB()
-    const tx = d.transaction(['imageTags', 'events'], 'readwrite')
+    const tx = d.transaction(['images', 'imageTags', 'events'], 'readwrite')
     const relKeys = await tx.objectStore('imageTags').index('imageId').getAllKeys(imageId)
     for (const key of relKeys) await tx.objectStore('imageTags').delete(key)
     const evKeys = await tx.objectStore('events').index('imageId').getAllKeys(imageId)
     for (const key of evKeys) await tx.objectStore('events').delete(key)
+    await tx.objectStore('images').delete(imageId)
     await tx.done
   },
 
@@ -143,6 +168,30 @@ export const db = {
   },
   async allEvents() {
     return (await getDB()).getAll('events')
+  },
+  async countEvents() {
+    return (await getDB()).count('events')
+  },
+  /**
+   * 清理过期的 view/skip 事件（按半衰期 7 天计，180 天前权重已低于 1e-8）。
+   * like/favorite 永久保留，避免历史收藏在画像中的口径变化。
+   */
+  async pruneOldViewEvents(cutoff) {
+    const d = await getDB()
+    const tx = d.transaction('events', 'readwrite')
+    const index = tx.store.index('createdAt')
+    let cursor = await index.openCursor(IDBKeyRange.upperBound(cutoff))
+    let removed = 0
+    while (cursor) {
+      const type = cursor.value?.type
+      if (type === 'view' || type === 'skip') {
+        await cursor.delete()
+        removed++
+      }
+      cursor = await cursor.continue()
+    }
+    await tx.done
+    return removed
   },
 
   async getSetting(key) {

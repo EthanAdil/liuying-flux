@@ -19,6 +19,9 @@ const usage = ref({ usage: 0, quota: 0 })
 const stats = ref({ images: 0, tags: 0, events: 0, candidates: 0 })
 const fileInput = ref(null)
 const backupBusy = ref(false)
+const backupProgress = ref('')
+const exporting = ref(false)
+const backupCancel = ref(false)
 const confirmRepair = ref(false)
 
 // 备份/恢复期间阻止自动刷新
@@ -64,11 +67,11 @@ function fmt(bytes) {
 
 async function refresh() {
   usage.value = await storageUsage()
-  const [events, tags] = await Promise.all([db.allEvents(), db.allTags()])
+  const [eventCount, tags] = await Promise.all([db.countEvents(), db.allTags()])
   stats.value = {
     images: store.images.length,
     tags: tags.length,
-    events: events.length,
+    events: eventCount,
     candidates: store.images.filter((i) => i.captionStatus === 'candidate').length,
   }
   await store.refreshPersistState()
@@ -80,19 +83,48 @@ async function requestPersist() {
   show(state === 'granted' ? '已开启持久化存储' : '浏览器暂未授予，可稍后再试')
 }
 
-async function doExport() {
+function phaseText(p) {
+  if (!p) return ''
+  if (p.phase === 'read') return `读取文件 ${p.current}/${p.total}：${p.name}`
+  if (p.phase === 'restore') return `恢复文件 ${p.current}/${p.total}：${p.name}`
+  if (p.phase === 'database') return '写入数据库…'
+  if (p.phase === 'package') return '打包下载…'
+  if (p.phase === 'done') return '已完成'
+  return ''
+}
+
+async function doExport(includeFiles = true) {
   backupBusy.value = true
+  exporting.value = true
+  backupCancel.value = false
+  backupProgress.value = includeFiles ? '准备导出…' : '准备导出元数据…'
   try {
-    await downloadBackup()
-    show('备份已导出')
+    const res = await downloadBackup({
+      includeFiles,
+      shouldCancel: () => backupCancel.value,
+      onProgress: (p) => {
+        backupProgress.value = phaseText(p)
+      },
+    })
+    const mb = (res.size / 1024 / 1024).toFixed(2)
+    const skipped = res.skipped?.length ? `，跳过 ${res.skipped.length} 个缺失文件` : ''
+    show(`已导出 ${mb} MB${skipped}`)
   } catch (e) {
-    show(e instanceof Error ? e.message : '导出失败')
+    if (e?.code === 'BACKUP_CANCELLED') show('已取消导出')
+    else show(e instanceof Error ? e.message : '导出失败')
   } finally {
     backupBusy.value = false
+    exporting.value = false
+    backupProgress.value = ''
   }
 }
 
+function cancelExport() {
+  backupCancel.value = true
+}
+
 function pickRestore() {
+  if (backupBusy.value) return
   fileInput.value?.click()
 }
 
@@ -100,11 +132,16 @@ async function onRestore(e) {
   const file = e.target.files?.[0]
   e.target.value = ''
   if (!file) return
-  const ok = window.confirm('恢复备份会覆盖当前数据，确定继续？')
+  const ok = window.confirm('恢复备份会清空并替换当前图库数据（图片、标签、事件与设置），确定继续？')
   if (!ok) return
   backupBusy.value = true
+  backupProgress.value = '准备恢复…'
   try {
-    const r = await restoreBackup(file)
+    const r = await restoreBackup(file, {
+      onProgress: (p) => {
+        backupProgress.value = phaseText(p)
+      },
+    })
     await store.loadImages()
     await store.loadTags()
     await rebuildIndex()
@@ -112,11 +149,13 @@ async function onRestore(e) {
     // 备份可能来自旧版派生资源，恢复后后台按原图升级缩略图
     store.upgradeLegacyAssets()
     await refresh()
-    show(`已恢复 ${r.images} 张图片`)
+    const tip = r.metadataOnly ? '（仅元数据，不含图片文件）' : ''
+    show(`已恢复 ${r.images} 张图片${tip}`)
   } catch (err) {
     show(err instanceof Error ? err.message : '恢复失败')
   } finally {
     backupBusy.value = false
+    backupProgress.value = ''
   }
 }
 
@@ -227,19 +266,35 @@ onMounted(refresh)
         备份与恢复
       </div>
       <p class="muted small">
-        数据只存于当前浏览器，清理浏览器数据会丢失。导出的 JSON 包含图片与元数据，可用于换机或恢复。
+        数据只存于当前浏览器，清理浏览器数据会丢失。导出为 <code>.fluxbackup</code> 二进制包（清单 + 原始文件，
+        不转 base64），包含全部图片与元数据；也可仅导出元数据。旧版 <code>.json</code> 备份仍可恢复。
       </p>
-      <div class="row" style="margin-top: 12px">
-        <button class="btn" @click="doExport">
+      <div class="row wrap" style="margin-top: 12px">
+        <button class="btn" :disabled="backupBusy" @click="doExport(true)">
           <AppIcon name="download" :size="16" />
-          导出备份
+          导出备份（含图片）
         </button>
-        <button class="btn ghost" @click="pickRestore">
+        <button class="btn ghost" :disabled="backupBusy" @click="doExport(false)">
+          <AppIcon name="download" :size="16" />
+          仅导出元数据
+        </button>
+        <button class="btn ghost" :disabled="backupBusy" @click="pickRestore">
           <AppIcon name="upload" :size="16" />
           恢复备份
         </button>
-        <input ref="fileInput" type="file" accept="application/json" hidden @change="onRestore" />
+        <button v-if="exporting" class="btn sm danger" @click="cancelExport">停止导出</button>
+        <input
+          ref="fileInput"
+          type="file"
+          accept=".fluxbackup,.json,application/octet-stream,application/json"
+          hidden
+          @change="onRestore"
+        />
       </div>
+      <p v-if="backupProgress" class="muted small" role="status">{{ backupProgress }}</p>
+      <p class="muted small">
+        恢复会先校验文件完整性，再清空当前图库并整体替换；仅元数据备份不含图片文件，需本机已有对应文件。
+      </p>
     </div>
 
     <div class="card about-card">

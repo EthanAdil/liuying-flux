@@ -5,7 +5,7 @@ const COLORS = ['#ff2d55', '#ff5c7c', '#ff8fa3', '#ffb020', '#ffd166', '#ff4d6d'
 const COUNT = 14
 let uid = 0
 
-const props = defineProps({
+defineProps({
   x: { type: Number, required: true },
   y: { type: Number, required: true },
 })

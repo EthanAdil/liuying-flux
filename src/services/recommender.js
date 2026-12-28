@@ -1,7 +1,7 @@
 import { db, getDB } from './db'
 
 // 推荐默认参数（可用 settings 表里 rec.<key> 覆盖，便于后续在设置页调节）
-const DEFAULTS = {
+export const DEFAULTS = {
   epsilon: 0.2, // ε-greedy 探索率
   cooldownWindow: 20, // 近期浏览惩罚的viewCount归一化窗口
   maxConsecutiveTag: 3, // 连续同标签上限
@@ -15,7 +15,7 @@ const DEFAULTS = {
 }
 
 // rec.* 覆盖值的安全区间，防止异常配置导致采样退化或卡死
-const BOUNDS = {
+export const BOUNDS = {
   epsilon: [0, 1],
   cooldownWindow: [1, 1000],
   maxConsecutiveTag: [1, 20],
@@ -28,7 +28,7 @@ const BOUNDS = {
   wRecent: [0, 10],
 }
 
-function clampSettings(raw) {
+export function clampSettings(raw = {}) {
   const out = { ...DEFAULTS }
   for (const [key, [min, max]] of Object.entries(BOUNDS)) {
     const v = raw[key]
@@ -50,12 +50,20 @@ function shuffle(arr) {
 
 function softmaxPick(items, temperature) {
   const t = Math.max(0.01, temperature)
-  const max = Math.max(...items.map((i) => i.score))
-  const exps = items.map((i) => Math.exp((i.score - max) / t))
-  const total = exps.reduce((a, b) => a + b, 0)
+  let max = -Infinity
+  for (const item of items) {
+    if (item.score > max) max = item.score
+  }
+  const weights = new Array(items.length)
+  let total = 0
+  for (let i = 0; i < items.length; i++) {
+    const w = Math.exp((items[i].score - max) / t)
+    weights[i] = w
+    total += w
+  }
   let r = Math.random() * total
   for (let i = 0; i < items.length; i++) {
-    r -= exps[i]
+    r -= weights[i]
     if (r <= 0) return items[i]
   }
   return items[items.length - 1]
@@ -88,6 +96,16 @@ export class ShuffleBag {
     this.refill()
   }
 
+  /** 当前剩余待取顺序（不改变内部状态） */
+  remaining() {
+    return this.ordered ? [...this.bag].reverse() : [...this.bag]
+  }
+
+  /** 仅替换剩余队列，保留 source 以维持本轮进度显示 */
+  replaceRemaining(ids) {
+    this.bag = this.ordered ? [...ids].reverse() : shuffle(ids)
+  }
+
   /** 剔除已删除图片，保持剩余取用顺序与已展示队列不变 */
   removeDeleted(liveIds) {
     const live = new Set(liveIds)
@@ -109,7 +127,7 @@ async function loadSettings() {
 }
 
 // 由事件 + 收藏构建标签偏好画像：停留越久越正、skip 为负、like/favorite 强正，随时间衰减
-function buildProfile(events, images, tagsByImage, now, halfLifeDays) {
+export function buildProfile(events, images, tagsByImage, now, halfLifeDays) {
   const affinity = new Map()
   const add = (tagId, v) => affinity.set(tagId, (affinity.get(tagId) || 0) + v)
   const halfLifeMs = Math.max(1, halfLifeDays) * 86400000
@@ -148,7 +166,7 @@ function buildProfile(events, images, tagsByImage, now, halfLifeDays) {
 }
 
 // 近期喜欢的图片标签分布，用于内容相似；优先使用收藏事件时间，无事件的历史收藏回退到最后浏览/导入时间
-function buildLikedTags(events, images, tagsByImage, limit = 12) {
+export function buildLikedTags(events, images, tagsByImage, limit = 12) {
   const likedAt = new Map()
   for (const ev of events) {
     if (ev.type === 'like' || ev.type === 'favorite') {
@@ -168,7 +186,7 @@ function buildLikedTags(events, images, tagsByImage, limit = 12) {
   return counts
 }
 
-function scoreImage(img, ctx, cfg, now) {
+export function scoreImage(img, ctx, cfg, now) {
   const tags = ctx.tagsByImage.get(img.id) || []
   const norm = tags.length ? Math.sqrt(tags.length) : 1
 
@@ -204,20 +222,55 @@ function violatesConsecutive(tags, recentGroups, n) {
   return tags.some((t) => last.every((group) => group.includes(t)))
 }
 
-// Top-K + Softmax 加权随机抽样，并施加连续同标签约束；ε-greedy 保留全局探索
-function rank(scored, tagsByImage, cfg) {
-  const remaining = scored.slice()
-  const result = []
-  const recentGroups = []
+/**
+ * Top-K + Softmax 加权随机抽样，并施加连续同标签约束；ε-greedy 保留全局探索。
+ * 性能优化：预先排序一次 + 活跃位图 + 头部游标，利用分支每步只取前 topK 个存活候选，
+ * 避免旧实现每步对剩余候选全量排序与 splice 的 O(N² log N)。
+ */
+export function rank(scored, tagsByImage, cfg) {
+  const total = scored.length
+  if (!total) return []
 
-  while (remaining.length) {
-    let pool
-    if (Math.random() < cfg.epsilon) {
-      pool = remaining
-    } else {
-      const top = remaining.slice().sort((a, b) => b.score - a.score)
-      pool = top.slice(0, Math.max(1, Math.min(cfg.topK, top.length)))
+  const sorted = scored.slice().sort((a, b) => b.score - a.score)
+  const pos = new Map()
+  for (let i = 0; i < sorted.length; i++) pos.set(sorted[i], i)
+
+  const alive = new Uint8Array(total).fill(1)
+  let aliveCount = total
+  let head = 0
+  const recentGroups = []
+  const maxRecent = cfg.maxConsecutiveTag + 4
+  const topK = Math.max(1, Math.min(Math.floor(cfg.topK) || 1, total))
+  const result = []
+
+  const collectTop = (k) => {
+    while (head < total && !alive[head]) head++
+    const pool = []
+    for (let i = head; i < total && pool.length < k; i++) {
+      if (alive[i]) pool.push(sorted[i])
     }
+    return pool
+  }
+
+  const collectAlive = () => {
+    while (head < total && !alive[head]) head++
+    const pool = []
+    for (let i = head; i < total; i++) {
+      if (alive[i]) pool.push(sorted[i])
+    }
+    return pool
+  }
+
+  const removeItem = (item) => {
+    const idx = pos.get(item)
+    if (idx === undefined || !alive[idx]) return
+    alive[idx] = 0
+    aliveCount--
+    while (head < total && !alive[head]) head++
+  }
+
+  while (aliveCount > 0) {
+    const pool = Math.random() < cfg.epsilon ? collectAlive() : collectTop(topK)
     let candidates = pool.filter(
       (it) => !violatesConsecutive(tagsByImage.get(it.id) || [], recentGroups, cfg.maxConsecutiveTag),
     )
@@ -226,8 +279,8 @@ function rank(scored, tagsByImage, cfg) {
 
     result.push(picked.id)
     recentGroups.push(tagsByImage.get(picked.id) || [])
-    if (recentGroups.length > cfg.maxConsecutiveTag + 4) recentGroups.shift()
-    remaining.splice(remaining.indexOf(picked), 1)
+    if (recentGroups.length > maxRecent) recentGroups.shift()
+    removeItem(picked)
   }
   return result
 }
@@ -235,7 +288,11 @@ function rank(scored, tagsByImage, cfg) {
 export async function buildFeed(mode, options = {}) {
   const now = Date.now()
   const all = await db.allImages()
-  const usable = all.filter((i) => !i.isDeleted)
+  const only = options.onlyIds ? new Set(options.onlyIds) : null
+  const exclude = options.excludeIds ? new Set(options.excludeIds) : null
+  const usable = all.filter(
+    (i) => !i.isDeleted && (!only || only.has(i.id)) && !(exclude && exclude.has(i.id)),
+  )
   const ids = usable.map((i) => i.id)
   if (mode !== 'personal' || ids.length < 2) return shuffle(ids)
 

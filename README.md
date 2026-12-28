@@ -10,25 +10,26 @@
 | 技术栈 | Vue 3 + Vite 5 + Pinia + 原生 JavaScript |
 | 本地存储 | OPFS（原图/缩略图）+ IndexedDB（元数据/标签/事件/设置） |
 | 部署 | GitHub Actions → GitHub Pages（`main` 分支推送后自动构建发布） |
-| 设计文档 | [项目主文档](docs/CURRENT.md) · [功能需求](docs/reference/功能需求文档.md) · [实现方案](docs/reference/实现方案.md) · [品牌设计](docs/reference/品牌设计说明.md) · [推送算法说明](docs/推送算法说明.md) |
+| 设计文档 | `docs/` 目录（仅本地保存、不进 Git）：项目主文档、功能需求、实现方案、品牌设计、推送算法说明、视频功能方案 |
 
 ## 功能
 
 **刷图**
-- 全屏单图，支持上下滑动、滚轮、方向键切换；底部进度显示当前位置
-- 两种模式：随机刷图（洗牌袋一轮不重复）/ 个性推荐（标签画像 + 内容相似 + 新图加权 + ε-greedy 探索 + 多样性约束）
+- 全屏单图、原图直出 + 缩放舞台（捏合/滚轮 0.5x–10x、拖拽平移、边界回弹）；支持上下滑动、滚轮、方向键切换，底部进度显示当前位置
+- 两种模式：随机刷图（洗牌袋一轮不重复）/ 个性推荐（标签画像 + 内容相似 + 新图加权 + ε-greedy 探索 + 多样性约束；每看 12 张按最新反馈重排未看余量，保留紧邻 2 张避免跳变）
 - 配文浮层：自动候选配文（EXIF/IPTC 元数据 + 文件名清洗）+ 人工确认；候选不入检索
-- 喜欢 / 收藏、打标、浏览事件记录，停留时长计入画像
+- 喜欢 / 收藏（双击喜欢）、打标、浏览事件记录，停留时长计入画像
 
 **整理与检索**
 - 标签管理：创建、改色、批量打标、筛选
 - 中文分词全文检索（配文 / 文件名）+ 标签 + 收藏组合筛选
-- 资源管理：导入、网格浏览、批量打标/删除、配文覆盖率、回收站
+- 资源管理：导入（自研预览勾选面板）、网格浏览、批量打标/删除、配文覆盖率、回收站
 - 统计：图片/标签/事件数、存储用量与配额
 
 **数据**
-- 导入：选文件 / 授权目录（Chrome、Edge）/ 拖拽，SHA-256 去重，Canvas 生成缩略图
-- 备份：导出元数据 JSON + 恢复导入，便于手动迁移或防止浏览器数据被清理
+- 导入：选文件 / 授权目录（Chrome、Edge）/ 拖拽，SHA-256 去重，Canvas 生成原图直出所需的两档 WebP 派生图（长边 1200/1920）
+- 备份：导出 `.fluxbackup` 二进制包（清单 + 原始文件，CRC32 校验，支持进度/取消与仅导出元数据），兼容恢复旧版 `.json` 备份；恢复前校验并清空替换当前数据
+- IndexedDB 版本化迁移（当前 v2）；后台每日清理 180 天前 view/skip 事件与 OPFS 孤儿文件
 - 不跨设备同步：手机与电脑各自独立
 
 **发现图库**
@@ -47,6 +48,8 @@
 ```bash
 npm install
 npm run dev      # http://localhost:5173
+npm test         # Vitest 单元测试（推荐算法/数据层/备份/检索/分段补货）
+npm run lint     # ESLint 检查
 npm run build    # 产物在 dist/
 npm run preview  # 预览构建产物
 ```
@@ -76,10 +79,10 @@ node scripts/fetch-gallery.mjs
 
 ## 数据存储与隐私
 
-- 原图与缩略图存于浏览器 **OPFS**；元数据、标签、事件、设置存于 **IndexedDB**。
+- 原图（直出）与两档 WebP 派生图（长边 1200/1920，用于网格/虚化/兜底）存于浏览器 **OPFS**；元数据、标签、事件、设置存于 **IndexedDB**。
 - 数据**不会上传**，也不进 Git 仓库；仓库只有代码，公开无隐私风险。
 - **不跨设备同步**：清理浏览器数据会丢失，请定期在「设置」页导出备份。
-- 建议控制图片规模（约 1,000–3,000 张以内），以缩略图为主，避免触及浏览器配额。
+- 建议控制图片规模（约 1,000–3,000 张以内），避免触及浏览器配额。
 - 发现图库为外站直链，版权归原作者，仅个人浏览；来源站不可用时图片会失效。
 
 ## 浏览器支持
@@ -95,24 +98,22 @@ node scripts/fetch-gallery.mjs
 ```
 src/
   views/        # 刷图 / 检索 / 资源 / 标签 / 发现 / 设置
-  components/   # 配文浮层 / 操作条 / 图片卡片
-  composables/  # useImageUrl / useToast
-  services/     # db / storage / importer / captioner / search / recommender / backup
-  stores/       # Pinia 全局状态
+  components/   # 配文浮层 / 图片详情 / 缩放舞台 / 喜欢动效 / 更新横幅 / 图标
+  composables/  # useImageUrl / useImageZoom / useTapGesture / useVerticalSwipe / useToast / useCriticalTask
+  services/     # db / storage / importer / captioner / search / recommender / backup / version
+  stores/       # Pinia 全局状态（app / update）
   router/       # hash 路由
+tests/          # Vitest 单元测试（recommender / db / backup / search / store 等）
 public/
   gallery.json  # 发现图库元数据（构建时抓取）
+  update-config.json  # 更新检测配置
   logo.svg / favicon.svg / icons/   # 品牌标识与多尺寸图标
 scripts/
   fetch-gallery.mjs  # 图库元数据抓取
   check-archive.mjs  # 提交前归档校验 / 最近 7 天归档巡检
 githooks/
   pre-commit    # 调用 check-archive.mjs，缺归档时拒绝提交
-docs/
-  CURRENT.md    # 项目主文档（当前任务与计划）
-  推送算法说明.md / 视频功能方案.md
-  reference/    # 已定稿查阅文档（功能需求 / 实现方案 / 品牌设计）
-  tasks/archive/  # 历史归档（仅本地，不进 Git）
+docs/           # 仅本地保存、不进 Git（项目主文档 / 算法说明 / 视频方案 / 参考资料 / 历史归档）
 ```
 
 ## 归档流程（每次调整必做）

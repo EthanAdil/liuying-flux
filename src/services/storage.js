@@ -7,27 +7,52 @@ async function opfsRoot() {
   return navigator.storage.getDirectory()
 }
 
-async function ensureImageDir() {
-  return (await opfsRoot()).getDirectoryHandle(IMAGE_DIR, { create: true })
+/** 校验相对路径，拒绝绝对路径、反斜杠与 `.`/`..` 片段，避免备份恢复时越界写入 */
+function splitRelativePath(path) {
+  if (typeof path !== 'string' || !path) throw new Error('无效的文件路径')
+  if (path.includes('\\') || path.startsWith('/')) throw new Error('无效的文件路径')
+  const parts = path.split('/')
+  if (parts.some((part) => !part || part === '.' || part === '..')) {
+    throw new Error('无效的文件路径')
+  }
+  return parts
 }
 
-/** 按 '/' 逐级下钻目录，返回最后一层目录句柄与文件名 */
-async function resolveParent(path) {
-  const parts = path.split('/').filter(Boolean)
+/** 按 '/' 逐级下钻目录，返回最后一层目录句柄与文件名；读取/删除不创建目录 */
+async function resolveParent(path, { create = false } = {}) {
+  const parts = splitRelativePath(path)
   const name = parts.pop()
-  let dir = await ensureImageDir()
+  let dir = await (await opfsRoot()).getDirectoryHandle(IMAGE_DIR, { create })
   for (const part of parts) {
-    dir = await dir.getDirectoryHandle(part, { create: true })
+    dir = await dir.getDirectoryHandle(part, { create })
   }
   return { dir, name }
 }
 
 export async function writeFile(path, data) {
-  const { dir, name } = await resolveParent(path)
+  const { dir, name } = await resolveParent(path, { create: true })
   const handle = await dir.getFileHandle(name, { create: true })
   const writable = await handle.createWritable()
   await writable.write(data)
   await writable.close()
+}
+
+/** 流式写入（备份恢复等大文件场景）：逐块写入，校验失败时 abort 丢弃临时写入 */
+export async function writeFileStream(path, readable, { onChunk, verify } = {}) {
+  const { dir, name } = await resolveParent(path, { create: true })
+  const handle = await dir.getFileHandle(name, { create: true })
+  const writable = await handle.createWritable()
+  try {
+    for await (const chunk of readable) {
+      await writable.write(chunk)
+      onChunk?.(chunk)
+    }
+    if (verify) await verify()
+    await writable.close()
+  } catch (err) {
+    await writable.abort().catch(() => undefined)
+    throw err
+  }
 }
 
 export async function readFile(path) {
@@ -41,8 +66,54 @@ export async function fileUrl(path) {
 }
 
 export async function deleteFile(path) {
-  const { dir, name } = await resolveParent(path)
-  await dir.removeEntry(name).catch(() => undefined)
+  try {
+    const { dir, name } = await resolveParent(path)
+    await dir.removeEntry(name)
+  } catch {
+    /* 文件或目录不存在时视为已删除 */
+  }
+}
+
+/**
+ * 清理 OPFS 中未被任何图片记录引用的孤儿文件。
+ * 默认跳过最近 24 小时的文件，避免误删其他标签页正在导入、尚未写库的文件。
+ */
+export async function pruneOrphanFiles(referencedPaths, { minAgeMs = 24 * 3600 * 1000, now = Date.now() } = {}) {
+  const referenced = referencedPaths instanceof Set ? referencedPaths : new Set(referencedPaths || [])
+  const result = { scanned: 0, kept: 0, removed: 0 }
+  try {
+    const root = await opfsRoot()
+    const imagesDir = await root.getDirectoryHandle(IMAGE_DIR)
+    async function walk(dir, prefix) {
+      for await (const [name, entry] of dir.entries()) {
+        const path = prefix ? `${prefix}/${name}` : name
+        if (entry.kind === 'directory') {
+          await walk(entry, path)
+          continue
+        }
+        result.scanned++
+        if (referenced.has(path)) {
+          result.kept++
+          continue
+        }
+        try {
+          const file = await entry.getFile()
+          if (minAgeMs > 0 && now - file.lastModified < minAgeMs) {
+            result.kept++
+            continue
+          }
+          await dir.removeEntry(name)
+          result.removed++
+        } catch {
+          /* 并发删除或读取失败时跳过 */
+        }
+      }
+    }
+    await walk(imagesDir, '')
+  } catch {
+    /* OPFS 不可用或 images 目录尚不存在 */
+  }
+  return result
 }
 
 export async function sha256(data) {

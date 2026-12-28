@@ -1,12 +1,15 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { db } from '@/services/db'
+import { db, EVENT_RETENTION_DAYS } from '@/services/db'
 import { DERIVED_VERSION, importFiles, upgradeImageAssets } from '@/services/importer'
 import { buildFeed, ShuffleBag } from '@/services/recommender'
 import { rebuildIndex, search, updateIndex } from '@/services/search'
-import { deleteFile, requestPersistentStorage, storagePersisted } from '@/services/storage'
+import { deleteFile, pruneOrphanFiles, requestPersistentStorage, storagePersisted } from '@/services/storage'
 
 const FEED_MODE_KEY = 'flux.feed.mode'
+const FEED_REFRESH_EVERY = 12 // 个性模式每看若干张后，用最新反馈重排未看余量
+const FEED_KEEP_AHEAD = 2 // 重排时保留紧邻的 2 张，避免打断当前心流
+const MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000
 function readFeedMode() {
   try {
     return localStorage.getItem(FEED_MODE_KEY) === 'personal' ? 'personal' : 'random'
@@ -30,6 +33,10 @@ export const useAppStore = defineStore('app', () => {
   let persistTried = false
   let initPromise = null
   let upgradePromise = null
+  let maintenancePromise = null
+  let feedEpoch = 0
+  let feedRefreshPromise = null
+  let lastFeedRefreshLen = 0
   const favoriteQueues = new Map() // 同一张图片的收藏写入串行化，避免快速连点时读写乱序
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -42,6 +49,7 @@ export const useAppStore = defineStore('app', () => {
       initialized.value = true
       // 后台把旧版派生图按原图重生成，不阻塞首屏
       upgradeLegacyAssets()
+      runMaintenance()
     })()
     try {
       await initPromise
@@ -153,6 +161,7 @@ export const useAppStore = defineStore('app', () => {
 
   /** 删除/恢复图片后同步当前刷图队列，避免切到已删除图片 */
   function syncBag() {
+    feedEpoch++
     bag.value?.removeDeleted(images.value.map((i) => i.id))
   }
 
@@ -178,15 +187,42 @@ export const useAppStore = defineStore('app', () => {
     syncBag()
   }
 
-  /** 彻底删除：移除元数据、标签关联、浏览事件与 OPFS 中的原图/缩略图 */
+  /**
+   * 后台维护（每天最多一次）：清理过期 view/skip 事件，并回收 OPFS 孤儿文件。
+   * 孤儿回收跳过 24 小时内的新文件，避免误删导入中或其它标签页尚未写库的文件。
+   */
+  function runMaintenance() {
+    if (maintenancePromise) return maintenancePromise
+    maintenancePromise = (async () => {
+      const now = Date.now()
+      const last = await db.getSetting('maintenance.lastRunAt')
+      if (typeof last === 'number' && now - last < MAINTENANCE_INTERVAL_MS) return
+      await db.pruneOldViewEvents(now - EVENT_RETENTION_DAYS * 86400000)
+      const all = await db.allImages()
+      const referenced = new Set()
+      for (const img of all) {
+        for (const path of [img.fileHandle, img.thumbSmall, img.thumbMedium, img.posterPath]) {
+          if (path) referenced.add(path)
+        }
+      }
+      await pruneOrphanFiles(referenced, { minAgeMs: 24 * 3600 * 1000, now })
+      await db.setSetting('maintenance.lastRunAt', now)
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        maintenancePromise = null
+      })
+    return maintenancePromise
+  }
+
+  /** 彻底删除：先单事务移除元数据/标签关联/浏览事件，再清理 OPFS 文件（失败留给孤儿回收） */
   async function purgeImage(id) {
     const img = await db.getImage(id)
     if (!img) return
-    for (const path of [img.fileHandle, img.thumbSmall, img.thumbMedium]) {
+    await db.deleteImageCompletely(id)
+    for (const path of [img.fileHandle, img.thumbSmall, img.thumbMedium, img.posterPath]) {
       if (path) await deleteFile(path)
     }
-    await db.deleteImage(id)
-    await db.deleteImageRelations(id)
     await updateIndex({ ...img, isDeleted: 1 })
     await Promise.all([loadImages(), loadTrash()])
     syncBag()
@@ -306,6 +342,46 @@ export const useAppStore = defineStore('app', () => {
 
   async function recordEvent(ev) {
     await db.recordViewEvent({ ...ev, createdAt: Date.now() })
+    maybeRefreshFeed().catch(() => undefined)
+  }
+
+  /**
+   * 分段补货：个性模式每看若干张后，用最新行为重新打分并替换未看余量；
+   * 保留紧邻的 FEED_KEEP_AHEAD 张，且异步构建期间若队列已推进则放弃本次结果，避免跳变。
+   */
+  async function maybeRefreshFeed() {
+    if (feedMode.value !== 'personal' || !initialized.value) return false
+    if (feedRefreshPromise) return false
+    const bagRef = bag.value
+    if (!bagRef) return false
+    if (feed.value.length - lastFeedRefreshLen < FEED_REFRESH_EVERY) return false
+    const remaining = bagRef.remaining()
+    if (remaining.length <= FEED_KEEP_AHEAD + 1) return false
+
+    const epoch = feedEpoch
+    const keep = remaining.slice(0, FEED_KEEP_AHEAD)
+    const rerankIds = remaining.slice(FEED_KEEP_AHEAD)
+    feedRefreshPromise = (async () => {
+      try {
+        const fresh = await buildFeed('personal', { onlyIds: rerankIds })
+        if (epoch !== feedEpoch || bag.value !== bagRef) return false
+        const live = new Set(images.value.map((i) => i.id))
+        const seen = new Set()
+        const nextQueue = [...keep, ...fresh].filter((id) => {
+          if (!live.has(id) || seen.has(id)) return false
+          seen.add(id)
+          return true
+        })
+        bagRef.replaceRemaining(nextQueue)
+        lastFeedRefreshLen = feed.value.length
+        return true
+      } catch {
+        return false
+      } finally {
+        feedRefreshPromise = null
+      }
+    })()
+    return feedRefreshPromise
   }
 
   async function resetFeed(mode = feedMode.value) {
@@ -315,7 +391,10 @@ export const useAppStore = defineStore('app', () => {
     } catch {
       /* 忽略隐私模式下的存储失败 */
     }
+    const epoch = ++feedEpoch
+    lastFeedRefreshLen = 0
     const ids = await buildFeed(mode)
+    if (epoch !== feedEpoch) return
     // 个性模式需保留打分排序（保序队列）；随机模式仍由 ShuffleBag 洗牌
     bag.value = new ShuffleBag(ids.length ? ids : images.value.map((i) => i.id), {
       ordered: mode === 'personal',
@@ -324,6 +403,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function nextImage() {
+    feedEpoch++
     const id = bag.value?.next()
     if (id !== undefined) feed.value.push(id)
     return id
@@ -350,6 +430,7 @@ export const useAppStore = defineStore('app', () => {
     const p = pendingFeed.value
     if (!p) return null
     pendingFeed.value = null
+    feedEpoch++
     // 必须保序：若走洗牌袋，startIndex 会指向随机图片而非用户点击的那张
     bag.value = new ShuffleBag(p.ids, { ordered: true })
     feed.value = []
@@ -358,16 +439,17 @@ export const useAppStore = defineStore('app', () => {
       first = bag.value.next()
       if (first !== undefined) feed.value.push(first)
     }
+    lastFeedRefreshLen = feed.value.length
     return first ?? null
   }
 
   return {
-    images, trash, tags, feed, feedMode, loading, initialized, pendingFeed, pendingSearch, persistState,
+    images, trash, tags, feed, feedMode, bag, loading, initialized, pendingFeed, pendingSearch, persistState,
     initialize, loadImages, loadTrash, loadTags, importPicked, confirmCaption,
     toggleFavorite, setFavoriteMany, applyTagMany, softDelete, softDeleteMany,
     restoreImage, purgeImage, ensurePersistentStorage, refreshPersistState, upgradeLegacyAssets,
     createTag, updateTag, deleteTag,
-    setImageTags, tagsForImage, searchImages, recordEvent, resetFeed, nextImage,
+    setImageTags, tagsForImage, searchImages, recordEvent, resetFeed, nextImage, maybeRefreshFeed,
     startFeedFrom, startSearchWith, consumePendingSearch, consumePendingFeed,
   }
 })
