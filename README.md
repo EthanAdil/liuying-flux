@@ -10,7 +10,7 @@
 | 技术栈 | Vue 3 + Vite 5 + Pinia + 原生 JavaScript |
 | 本地存储 | OPFS（原图/缩略图）+ IndexedDB（元数据/标签/事件/设置） |
 | 部署 | GitHub Actions → GitHub Pages（`main` 分支推送后自动构建发布） |
-| 设计文档 | [功能需求](docs/功能需求文档.md) · [实现方案](docs/实现方案.md) · [品牌设计](docs/品牌设计说明.md) · [推送算法说明](docs/推送算法说明.md) |
+| 设计文档 | [项目主文档](docs/CURRENT.md) · [功能需求](docs/reference/功能需求文档.md) · [实现方案](docs/reference/实现方案.md) · [品牌设计](docs/reference/品牌设计说明.md) · [推送算法说明](docs/推送算法说明.md) |
 
 ## 功能
 
@@ -109,14 +109,16 @@ scripts/
 githooks/
   pre-commit    # 调用 check-archive.mjs，缺归档时拒绝提交
 docs/
-  功能需求文档.md / 实现方案.md / 品牌设计说明.md
-  tasks/        # 当前任务与归档（仅本地，不进 Git）
+  CURRENT.md    # 项目主文档（当前任务与计划）
+  推送算法说明.md / 视频功能方案.md
+  reference/    # 已定稿查阅文档（功能需求 / 实现方案 / 品牌设计）
+  tasks/archive/  # 历史归档（仅本地，不进 Git）
 ```
 
 ## 归档流程（每次调整必做）
 
 1. 调整完成 → 按 `docs/tasks/archive/_TEMPLATE.md` 新建 `docs/tasks/archive/YYYY-MM-DD_<主题>.md`，写明需求、改动、验证与对应 commit。
-2. 同步 `docs/tasks/CURRENT.md`：已完成项移出，只保留未完成工作。
+2. 同步 `docs/CURRENT.md`：已完成项移出，只保留未完成工作。
 3. 归档仅保存在本地，无需 `git add`；`pre-commit` 会校验本地当日归档，缺失则拒绝提交代码。
 4. 克隆后先执行一次 `git config core.hooksPath githooks` 启用本地守卫；纯 chore / 回滚等无需归档的提交用 `SKIP_ARCHIVE_CHECK=1 git commit -m "... [no-archive]"`。
 5. 可手动运行 `npm run check:archive`（提交前校验）或 `npm run audit:archive`（最近 7 天本地巡检）。

@@ -23,10 +23,42 @@ export function isSupportedImage(file) {
   return !!EXT_MIME[ext]
 }
 
+function extOfName(file) {
+  return (file?.name?.split('.').pop() || '').toLowerCase()
+}
+
 function mimeOf(file) {
   if (SUPPORTED.test(file.type)) return file.type
-  const ext = (file.name?.split('.').pop() || '').toLowerCase()
-  return EXT_MIME[ext] || file.type || 'image/jpeg'
+  return EXT_MIME[extOfName(file)] || file.type || 'image/jpeg'
+}
+
+const VIDEO_EXT = {
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  m4v: 'video/x-m4v',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  '3gp': 'video/3gpp',
+}
+
+/** 视频导入界面预留：先识别常见视频，供导入面板分类展示 */
+export function isSupportedVideo(file) {
+  if (!file) return false
+  if (/^video\//i.test(file.type)) return true
+  if (file.type) return false
+  return !!VIDEO_EXT[extOfName(file)]
+}
+
+/** 将选择器返回的文件按图片 / 视频 / 不支持分类，供导入面板预览与勾选 */
+export function classifyPickedFiles(files) {
+  const out = { images: [], videos: [], others: [] }
+  for (const file of Array.from(files || [])) {
+    if (isSupportedImage(file)) out.images.push(file)
+    else if (isSupportedVideo(file)) out.videos.push(file)
+    else out.others.push(file)
+  }
+  return out
 }
 
 /**
