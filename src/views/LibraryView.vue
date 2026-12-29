@@ -7,9 +7,8 @@ import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useInfiniteSentinel, useProgressiveList } from '@/composables/useProgressiveList'
 import {
   checkImportDuplicates,
-  classifyPickedFiles,
   collectFromDirectory,
-  estimateImportBytes,
+  isSupportedImage,
 } from '@/services/importer'
 import ImageTile from '@/components/ImageTile.vue'
 import AppIcon from '@/components/AppIcon.vue'
@@ -25,10 +24,11 @@ const { show } = useToast()
 const UA = navigator.userAgent
 const isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(UA)
 const isAndroid = /Android/i.test(UA)
-// Android 13+ 系统照片选择器无需「照片和视频」权限，但部分 PWA/WebView 缺少该权限时会静默失败；
-// 兼容模式追加未知 MIME（dummy/allowAndroidCamera）可退回通用选择器，不依赖相册权限。
-const COMPAT_ACCEPT = 'image/*,dummy/allowAndroidCamera'
-const COMPAT_KEY = 'flux.import.androidCompat'
+// 仅上传图片：相册入口用 image/*（Android 13+ 直达系统照片选择器）；
+// 文件管理器入口显式限定图片格式，避免选中非图片文件。
+const PHOTO_ACCEPT = 'image/*'
+const IMAGE_FILE_ACCEPT =
+  '.jpg,.jpeg,.png,.gif,.webp,.heic,.heif,image/jpeg,image/png,image/gif,image/webp,image/heic,image/heif'
 const useDirPicker = typeof navigator.showDirectoryPicker === 'function'
 
 const isStandalone =
@@ -40,28 +40,10 @@ const isStandalone =
 
 const folderInput = ref(null)
 const photoInput = ref(null)
-const compatInput = ref(null)
-const filesInput = ref(null)
+const imageFileInput = ref(null)
 const cameraInput = ref(null)
-const videoInput = ref(null)
 const pickerStuck = ref(false)
 let pickerTimer = 0
-
-// 记住 Android 上照片选择器是否曾经无响应，下次「选择图片」直接走兼容模式
-function readCompatFlag() {
-  try {
-    return localStorage.getItem(COMPAT_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-function writeCompatFlag() {
-  try {
-    localStorage.setItem(COMPAT_KEY, '1')
-  } catch {
-    /* 隐私模式下忽略 */
-  }
-}
 
 // 若桌面 PWA 容器无法唤起文件选择，可一键跳到 Chrome 打开当前页面
 const chromeOpenUrl = computed(() => {
@@ -77,121 +59,60 @@ function clearPickerTimer() {
   pickerTimer = 0
 }
 
-/** 所有输入框常驻 DOM（1px 隐藏而非 display:none），选中文件后统一处理并清空 value */
+// 导入类型入口：视频 Tab 仅保留入口与切换占位，后续迭代在 video 分支接入视频选择/预览/导入逻辑
+const importType = ref('image') // image | video
+const IMPORT_TABS = [
+  { key: 'image', icon: 'imagePlus', label: '图片' },
+  { key: 'video', icon: 'play', label: '视频', badge: '待开发' },
+]
+
+function setImportType(type) {
+  if (importType.value === type) return
+  importType.value = type
+}
+
+/**
+ * 仅允许图片进入上传流程：过滤掉非图片文件并给出提示，
+ * 保证从任何入口（选择器 / 拖拽 / 粘贴 / 文件夹）都只导入受支持的图片格式。
+ */
+function importImages(files) {
+  if (importType.value !== 'image') return
+  const list = Array.from(files || [])
+  if (!list.length) return
+  const images = list.filter(isSupportedImage)
+  if (!images.length) {
+    show('仅支持 JPG / PNG / GIF / WebP 等图片格式')
+    return
+  }
+  if (images.length < list.length) {
+    show(`已忽略 ${list.length - images.length} 个非图片文件`)
+  }
+  runImport(images)
+}
+
+/** 所有输入框常驻 DOM（1px 隐藏而非 display:none），选中图片后直接进入导入流程并清空 value */
 function onPickedInput(e) {
   clearPickerTimer()
   pickerStuck.value = false
   const input = e.target
   const files = Array.from(input.files || [])
   input.value = ''
-  if (files.length) stageFiles(files)
-}
-
-// ---------- 自研导入面板：选择后先在页内预览、分类、勾选，再确认导入 ----------
-const importType = ref('image') // image | video（视频仅界面预留）
-const staged = ref([]) // [{ key, file, kind: 'image'|'video'|'other', url, selected }]
-let stagedSeq = 0
-
-const currentKind = computed(() => (importType.value === 'image' ? 'image' : 'video'))
-const stagedCurrent = computed(() => staged.value.filter((x) => x.kind === currentKind.value))
-const stagedSelected = computed(() => stagedCurrent.value.filter((x) => x.selected))
-const stagedCounts = computed(() => ({
-  image: staged.value.filter((x) => x.kind === 'image').length,
-  video: staged.value.filter((x) => x.kind === 'video').length,
-  other: staged.value.filter((x) => x.kind === 'other').length,
-}))
-const stagedAllSelected = computed(
-  () => stagedCurrent.value.length > 0 && stagedCurrent.value.every((x) => x.selected),
-)
-const stagedEstimate = computed(() =>
-  estimateImportBytes(stagedSelected.value.map((x) => x.file)),
-)
-
-function clearStaged() {
-  for (const item of staged.value) {
-    if (item.url) URL.revokeObjectURL(item.url)
-  }
-  staged.value = []
-}
-
-function stageFiles(files) {
-  const list = Array.from(files || [])
-  if (!list.length) return
-  clearStaged()
-  const { images, videos, others } = classifyPickedFiles(list)
-  const build = (arr, kind) =>
-    arr.map((file) => ({
-      key: `${++stagedSeq}-${file.name}`,
-      file,
-      kind,
-      url: kind === 'other' ? '' : URL.createObjectURL(file),
-      selected: kind === currentKind.value,
-    }))
-  staged.value = [...build(images, 'image'), ...build(videos, 'video'), ...build(others, 'other')]
-  show(`已选 ${staged.value.length} 项，可在下方${importType.value === 'image' ? '勾选后导入' : '预览'}`)
-}
-
-function onThumbError(item) {
-  if (item.url) URL.revokeObjectURL(item.url)
-  item.url = ''
-}
-
-function toggleStaged(key) {
-  const item = staged.value.find((x) => x.key === key)
-  if (item && item.kind === currentKind.value) item.selected = !item.selected
-}
-
-function toggleStagedAll() {
-  const next = !stagedAllSelected.value
-  for (const item of stagedCurrent.value) item.selected = next
-}
-
-function removeStaged(key) {
-  const idx = staged.value.findIndex((x) => x.key === key)
-  if (idx < 0) return
-  const [item] = staged.value.splice(idx, 1)
-  if (item.url) URL.revokeObjectURL(item.url)
-}
-
-function setImportType(type) {
-  if (importType.value === type) return
-  clearStaged()
-  importType.value = type
-}
-
-function confirmStaged() {
-  if (importType.value !== 'image') return
-  const files = stagedSelected.value.map((x) => x.file)
-  if (!files.length) return
-  runImport(files, { fromStaged: true })
+  if (files.length) importImages(files)
 }
 
 /**
  * 在用户手势的同步调用栈里直接点击常驻 input（避免动态创建/display:none 在部分 WebView 失效）：
  * - photos：accept="image/*"，Android 13+ 直达系统照片选择器（免相册权限）
- * - compat：accept="image/*,dummy/allowAndroidCamera"，退回通用选择器，不依赖相册权限
- * - files：不带 accept，走系统文件管理器
+ * - files：显式限定图片格式的文件管理器入口（不提供无 accept 的通用文件选择）
  * - camera：显式 capture，直接拍照
- * - video：预留视频入口，accept="video/*"
  */
 function pickImages(mode = 'photos') {
   if (store.loading) return
   pickerStuck.value = false
   clearPickerTimer()
-  let input = null
-  let usingCompat = false
+  let input = photoInput.value
   if (mode === 'camera') input = cameraInput.value
-  else if (mode === 'video') input = videoInput.value
-  else if (mode === 'files') input = filesInput.value
-  else if (mode === 'compat') {
-    input = compatInput.value
-    usingCompat = true
-  } else if (isAndroid && readCompatFlag()) {
-    input = compatInput.value
-    usingCompat = true
-  } else {
-    input = photoInput.value
-  }
+  else if (mode === 'files') input = imageFileInput.value
   if (!input) return
   input.value = ''
   try {
@@ -205,8 +126,6 @@ function pickImages(mode = 'photos') {
     pickerTimer = setTimeout(() => {
       if (document.hidden) return
       pickerStuck.value = true
-      // 照片选择器静默失败：下次「选择图片」自动切到兼容模式
-      if (isAndroid && mode === 'photos' && !usingCompat) writeCompatFlag()
     }, wait)
   }
 }
@@ -228,7 +147,7 @@ function onVisibilityChange() {
 const dragging = ref(false)
 const importing = ref(null) // { phase, index, total, name, imported, duplicated, duplicateImported, failed }
 const importResult = ref(null)
-const duplicateDialog = ref(null) // { files, hashes, duplicates, fromStaged }
+const duplicateDialog = ref(null) // { files, hashes, duplicates }
 let cancelRequested = false
 
 const progressPct = computed(() => {
@@ -281,7 +200,7 @@ const duplicateMessage = computed(() => {
   return lines.join('\n')
 })
 
-async function runImport(files, options = {}) {
+async function runImport(files) {
   const list = Array.from(files || [])
   if (!list.length || importing.value || duplicateDialog.value) return
   clearPickerTimer()
@@ -327,11 +246,9 @@ async function runImport(files, options = {}) {
       files: list,
       hashes: scan.hashes,
       duplicates: scan.duplicates,
-      fromStaged: !!options.fromStaged,
     }
     return
   }
-  if (options.fromStaged) clearStaged()
   await executeImport(list, { hashes: scan.hashes, allowDuplicates: false })
 }
 
@@ -378,7 +295,6 @@ function confirmDuplicateImport() {
   const pending = duplicateDialog.value
   if (!pending) return
   duplicateDialog.value = null
-  if (pending.fromStaged) clearStaged()
   executeImport(pending.files, { hashes: pending.hashes, allowDuplicates: true })
 }
 
@@ -390,7 +306,7 @@ function cancelImport() {
 async function onDirectory(e) {
   const files = Array.from(e.target.files || [])
   e.target.value = ''
-  if (files.length) await runImport(files)
+  if (files.length) importImages(files)
 }
 
 async function grantDirectory() {
@@ -409,7 +325,8 @@ async function grantDirectory() {
 
 function onDrop(e) {
   dragging.value = false
-  stageFiles(e.dataTransfer?.files)
+  if (importType.value !== 'image') return
+  importImages(e.dataTransfer?.files)
 }
 
 function onDragLeave(e) {
@@ -421,7 +338,7 @@ function onPaste(e) {
   const files = Array.from(e.clipboardData?.files || [])
   if (files.length) {
     e.preventDefault()
-    stageFiles(files)
+    importImages(files)
   }
 }
 
@@ -681,7 +598,6 @@ useDialogFocus(detailSheetRef, {
 
 // 导入与编辑期间不自动刷新，避免中断长任务或丢失草稿
 useCriticalTask('importing', () => !!importing.value || !!duplicateDialog.value)
-useCriticalTask('staging', () => staged.value.length > 0)
 useCriticalTask('editing', () => !!active.value || showBatchTags.value || selecting.value)
 
 onMounted(async () => {
@@ -700,7 +616,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('paste', onPaste)
   window.removeEventListener('keydown', onKeydown)
   clearPickerTimer()
-  clearStaged()
 })
 </script>
 
@@ -729,24 +644,25 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 导入区 -->
-    <div class="card import-card" :class="{ dragging, busy: store.loading }">
-      <div class="import-tabs" role="tablist">
+    <!-- 导入区：图片上传 + 视频入口占位（视频功能待后续迭代接入） -->
+    <div
+      class="card import-card"
+      :class="{ dragging: dragging && importType === 'image', busy: store.loading }"
+    >
+      <div class="import-tabs" role="tablist" aria-label="导入类型">
         <button
+          v-for="tab in IMPORT_TABS"
+          :key="tab.key"
+          type="button"
+          role="tab"
           class="import-tab"
-          :class="{ on: importType === 'image' }"
-          @click="setImportType('image')"
+          :class="{ on: importType === tab.key }"
+          :aria-selected="importType === tab.key"
+          @click="setImportType(tab.key)"
         >
-          <AppIcon name="imagePlus" :size="15" />
-          图片
-        </button>
-        <button
-          class="import-tab"
-          :class="{ on: importType === 'video' }"
-          @click="setImportType('video')"
-        >
-          <AppIcon name="play" :size="15" />
-          视频 <span class="tab-badge">即将支持</span>
+          <AppIcon :name="tab.icon" :size="15" />
+          {{ tab.label }}
+          <span v-if="tab.badge" class="tab-badge">{{ tab.badge }}</span>
         </button>
       </div>
 
@@ -762,7 +678,7 @@ onBeforeUnmount(() => {
           <span class="import-icon"><AppIcon name="imagePlus" :size="26" /></span>
           <div class="import-text">
             <h3>{{ store.loading ? '导入中…' : '导入图片' }}</h3>
-            <p>点击选择 · 拖拽到这里 · 桌面端支持 Ctrl+V 粘贴</p>
+            <p>点击选择 · 拖拽到这里 · 桌面端支持 Ctrl+V 粘贴（仅限 JPG / PNG / GIF / WebP 等图片）</p>
           </div>
           <button class="btn" :disabled="store.loading" @click.stop="pickImages('photos')">选择图片</button>
         </div>
@@ -784,103 +700,32 @@ onBeforeUnmount(() => {
           <span class="foot-note">图片只保存在本机浏览器，不会上传</span>
         </div>
 
-        <!-- 移动端/PWA 备用选图路径：任一方式能弹出选择器即可 -->
-        <div v-if="isMobile || isStandalone" class="import-alt">
-          <span class="alt-label">弹不出选择器？</span>
-          <button class="link-btn" :disabled="store.loading" @click="pickImages('compat')">兼容相册</button>
-          <button class="link-btn" :disabled="store.loading" @click="pickImages('files')">文件管理器</button>
-          <button class="link-btn" :disabled="store.loading" @click="pickImages('camera')">拍照</button>
-          <a v-if="isAndroid && chromeOpenUrl" class="link-btn" :href="chromeOpenUrl">在 Chrome 中打开</a>
-        </div>
+        <input
+          v-if="!useDirPicker && !isMobile"
+          ref="folderInput"
+          class="file-input"
+          type="file"
+          :accept="PHOTO_ACCEPT"
+          webkitdirectory
+          directory
+          multiple
+          @change="onDirectory"
+        />
+
+        <!-- 常驻图片输入框：1px 隐藏而非 display:none，兼容对动态 input/display:none 静默失败的 PWA/WebView；accept 仅限图片格式 -->
+        <input ref="photoInput" class="file-input" type="file" :accept="PHOTO_ACCEPT" multiple @change="onPickedInput" />
+        <input ref="imageFileInput" class="file-input" type="file" :accept="IMAGE_FILE_ACCEPT" multiple @change="onPickedInput" />
+        <input ref="cameraInput" class="file-input" type="file" :accept="PHOTO_ACCEPT" capture="environment" @change="onPickedInput" />
       </template>
 
-      <template v-else>
-        <div
-          class="import-main"
-          role="button"
-          tabindex="0"
-          @click="pickImages('video')"
-          @keydown.enter="pickImages('video')"
-          @keydown.space.prevent="pickImages('video')"
-        >
-          <span class="import-icon"><AppIcon name="play" :size="26" /></span>
-          <div class="import-text">
-            <h3>导入视频</h3>
-            <p>视频导入即将支持 · 可先选择视频预览，暂不写入图库</p>
-          </div>
-          <button class="btn" :disabled="store.loading" @click.stop="pickImages('video')">选择视频</button>
+      <!-- 视频导入占位：保留 Tab 入口与切换状态，后续迭代在此接入视频选择、预览与导入逻辑 -->
+      <div v-else class="import-placeholder" role="tabpanel" aria-label="视频导入">
+        <span class="import-icon placeholder-icon"><AppIcon name="play" :size="26" /></span>
+        <div class="import-text">
+          <h3>导入视频</h3>
+          <p>视频导入功能待开发，后续版本将支持视频选择、预览与导入</p>
         </div>
-
-        <div class="import-foot">
-          <span class="foot-note">视频界面已预留，存储与播放将在后续版本开放</span>
-        </div>
-      </template>
-
-      <input
-        v-if="!useDirPicker && !isMobile"
-        ref="folderInput"
-        class="file-input"
-        type="file"
-        webkitdirectory
-        directory
-        multiple
-        @change="onDirectory"
-      />
-
-      <!-- 常驻隐藏输入框：1px 隐藏而非 display:none，兼容对动态 input/display:none 静默失败的 PWA/WebView -->
-      <input ref="photoInput" class="file-input" type="file" accept="image/*" multiple @change="onPickedInput" />
-      <input ref="compatInput" class="file-input" type="file" :accept="COMPAT_ACCEPT" multiple @change="onPickedInput" />
-      <input ref="filesInput" class="file-input" type="file" multiple @change="onPickedInput" />
-      <input ref="cameraInput" class="file-input" type="file" accept="image/*" capture="environment" @change="onPickedInput" />
-      <input ref="videoInput" class="file-input" type="file" accept="video/*" multiple @change="onPickedInput" />
-
-      <!-- 自研导入面板：先预览、分类、勾选，再确认导入 -->
-      <div v-if="staged.length" class="staging">
-        <div class="spread st-head">
-          <b>待导入（{{ staged.length }}）</b>
-          <div class="row">
-            <button class="link-btn" @click="toggleStagedAll">
-              {{ stagedAllSelected ? '取消全选' : '全选' }}
-            </button>
-            <button class="link-btn" @click="clearStaged">清空</button>
-          </div>
-        </div>
-        <div class="st-grid">
-          <div
-            v-for="item in staged"
-            :key="item.key"
-            class="st-cell"
-            :class="{ off: !item.selected || item.kind === 'other' }"
-            @click="toggleStaged(item.key)"
-          >
-            <img v-if="item.url" :src="item.url" :alt="item.file.name" class="st-thumb" @error="onThumbError(item)" />
-            <div v-else class="st-thumb st-empty"><AppIcon name="info" :size="20" /></div>
-            <span class="st-check" :class="{ on: item.selected }">
-              <AppIcon v-if="item.selected" name="check" :size="12" />
-            </span>
-            <span v-if="item.kind === 'video'" class="st-kind">视频 · 即将支持</span>
-            <span v-else-if="item.kind === 'other'" class="st-kind">不支持</span>
-            <span class="st-name" :title="item.file.name">{{ item.file.name }}</span>
-            <button class="st-remove" aria-label="移除" @click.stop="removeStaged(item.key)">
-              <AppIcon name="close" :size="12" />
-            </button>
-          </div>
-        </div>
-        <div class="st-foot">
-          <span class="muted small">
-            图片 {{ stagedCounts.image }} · 视频 {{ stagedCounts.video }} · 不支持 {{ stagedCounts.other }}
-            <template v-if="stagedEstimate"> · 预计占用约 {{ (stagedEstimate / 1024 / 1024).toFixed(1) }} MB</template>
-          </span>
-          <button
-            v-if="importType === 'image'"
-            class="btn sm"
-            :disabled="!stagedSelected.length || store.loading || !!importing || !!duplicateDialog"
-            @click="confirmStaged"
-          >
-            导入所选 {{ stagedSelected.length }} 张
-          </button>
-          <span v-else class="pill-disabled">视频导入即将支持</span>
-        </div>
+        <span class="pill-disabled">待开发</span>
       </div>
 
       <!-- 导入进度 -->
@@ -919,12 +764,8 @@ onBeforeUnmount(() => {
       </div>
 
       <p v-if="pickerStuck" class="warn">
-        点击后没有弹出选择窗口：<template v-if="isAndroid">已为你自动切换为「兼容选图」模式，请再点一次「选择图片」；也可以直接用下方按钮。</template>
-        若仍无反应，请改用免权限方式或到 Chrome 打开本站：
+        点击后没有弹出选择窗口：可直接用下面的免权限方式选图，或到 Chrome 打开本站：
         <span class="warn-actions">
-          <button class="link-btn" :disabled="store.loading" @click="pickImages('compat')">
-            兼容相册（推荐）
-          </button>
           <button class="link-btn" :disabled="store.loading" @click="pickImages('files')">
             文件管理器选图（无需相册权限）
           </button>
@@ -1154,7 +995,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 导入重复确认：仅在触发导入时出现，取消保留当前待导入列表 -->
+    <!-- 导入重复确认：仅在触发导入时出现，取消则放弃本次导入 -->
     <ConfirmDialog
       :open="!!duplicateDialog"
       title="检测到重复图片"
@@ -1216,104 +1057,18 @@ onBeforeUnmount(() => {
   background: var(--surface-3);
   color: var(--text-2);
 }
-.staging {
-  margin-top: 10px;
-  padding: 10px;
-  border-radius: 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-}
-.st-head { font-size: 12.5px; margin-bottom: 8px; }
-.st-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
-  gap: 8px;
-  max-height: 34vh;
-  overflow-y: auto;
-}
-.st-cell {
-  position: relative;
-  border-radius: 10px;
-  overflow: hidden;
-  background: var(--surface-3);
-  cursor: pointer;
-  opacity: 1;
-  transition: opacity 0.15s ease;
-}
-.st-cell.off { opacity: 0.45; }
-.st-thumb {
-  display: block;
-  width: 100%;
-  aspect-ratio: 1;
-  object-fit: cover;
-  background: #000;
-}
-.st-empty {
-  display: grid;
-  place-items: center;
-  color: var(--text-3);
-}
-.st-check {
-  position: absolute;
-  top: 5px;
-  left: 5px;
-  width: 19px;
-  height: 19px;
-  display: grid;
-  place-items: center;
-  border-radius: 6px;
-  border: 1.5px solid rgba(255, 255, 255, 0.8);
-  background: rgba(0, 0, 0, 0.45);
-  color: #fff;
-}
-.st-check.on {
-  border-color: var(--accent);
-  background: var(--accent);
-}
-.st-kind {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 18px;
-  padding: 2px 4px;
-  font-size: 9.5px;
-  text-align: center;
-  background: rgba(0, 0, 0, 0.72);
-  color: #ffcf7a;
-}
-.st-name {
-  display: block;
-  padding: 3px 4px;
-  font-size: 10px;
-  color: var(--text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.st-remove {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 19px;
-  height: 19px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
-}
-.st-foot {
+.import-placeholder {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 9px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--line);
+  gap: 12px;
+  padding: 10px 6px;
+}
+.import-placeholder .placeholder-icon {
+  color: var(--text-3);
+  background: var(--surface-3);
 }
 .pill-disabled {
+  flex: none;
   font-size: 11px;
   padding: 5px 9px;
   border-radius: 999px;
@@ -1353,18 +1108,6 @@ onBeforeUnmount(() => {
   margin-top: 2px;
 }
 .foot-note { font-size: 11.5px; color: var(--text-3); }
-.import-alt {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 14px;
-  padding: 6px 6px 2px;
-  border-top: 1px dashed var(--line);
-  margin-top: 4px;
-  font-size: 11.5px;
-  color: var(--text-3);
-}
-.import-alt .link-btn { font-size: 11.5px; text-decoration: underline; }
 .file-input { position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; border: 0; opacity: 0; pointer-events: none; overflow: hidden; }
 
 .import-progress {

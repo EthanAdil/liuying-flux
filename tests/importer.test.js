@@ -1,23 +1,40 @@
 import { describe, expect, it } from 'vitest'
-import {
-  classifyPickedFiles,
-  estimateImportBytes,
-  isSupportedImage,
-  isSupportedVideo,
-} from '@/services/importer'
+import { estimateImportBytes, isSupportedImage } from '@/services/importer'
 
 describe('导入预检工具', () => {
-  it('空 MIME 时按扩展名识别图片/视频，并分类文件', () => {
-    const image = { name: 'a.JPG', type: '', size: 1000 }
-    const video = { name: 'b.mp4', type: '', size: 2000 }
-    const other = { name: 'c.txt', type: 'text/plain', size: 300 }
-    expect(isSupportedImage(image)).toBe(true)
-    expect(isSupportedVideo(video)).toBe(true)
-    expect(isSupportedImage(video)).toBe(false)
-    const result = classifyPickedFiles([image, video, other])
-    expect(result.images).toEqual([image])
-    expect(result.videos).toEqual([video])
-    expect(result.others).toEqual([other])
+  it('仅识别常见图片格式，兼容 PNG/JPG 的 MIME 别名与扩展名兜底', () => {
+    const supported = [
+      { name: 'a.png', type: 'image/png' },
+      { name: 'a.jpg', type: 'image/jpeg' },
+      { name: 'a.jpeg', type: 'image/jpeg' },
+      { name: 'a.gif', type: 'image/gif' },
+      { name: 'a.webp', type: 'image/webp' },
+      // 部分系统/文件管理器把 PNG/JPG 标成非标准 MIME、空 MIME 或通用二进制
+      { name: 'b.png', type: 'image/x-png' },
+      { name: 'c.png', type: 'image/apng' },
+      { name: 'd.PNG', type: '' },
+      { name: 'e.png', type: 'application/octet-stream' },
+      { name: 'f.jpg', type: 'image/jpg' },
+      // Android content:// 临时文件名无扩展名，按图片 MIME 识别
+      { name: '1000012345', type: 'image/png' },
+    ]
+    for (const file of supported) expect(isSupportedImage(file)).toBe(true)
+  })
+
+  it('拒绝非图片文件与伪装成图片后缀的文本', () => {
+    const rejected = [
+      { name: 'note.txt', type: 'text/plain' },
+      { name: 'note.txt', type: '' },
+      { name: 'doc.pdf', type: 'application/pdf' },
+      { name: 'clip.mp4', type: 'video/mp4' },
+      { name: 'fake.txt', type: 'image/png' },
+      { name: 'fake.png.txt', type: 'text/plain' },
+      { name: 'image.svg', type: 'image/svg+xml' },
+      { name: 'noext', type: 'text/plain' },
+    ]
+    for (const file of rejected) expect(isSupportedImage(file)).toBe(false)
+    expect(isSupportedImage(null)).toBe(false)
+    expect(estimateImportBytes(rejected)).toBe(0)
   })
 
   it('导入总占用按保守倍率估算且跳过不支持文件', () => {

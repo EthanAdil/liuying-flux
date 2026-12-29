@@ -10,63 +10,68 @@ import {
   writeFile,
 } from './storage'
 
-const SUPPORTED = /^image\/(jpeg|png|webp|gif|heic|heif)$/i
-const EXT_MIME = {
+// 仅支持的图片格式（含常见 MIME 别名，修复部分系统把 PNG/JPG 标成 image/x-png、image/jpg 等导致上传失败）
+const IMAGE_MIME = {
+  'image/jpeg': 'image/jpeg',
+  'image/jpg': 'image/jpeg',
+  'image/pjpeg': 'image/jpeg',
+  'image/png': 'image/png',
+  'image/x-png': 'image/png',
+  'image/apng': 'image/png',
+  'image/gif': 'image/gif',
+  'image/webp': 'image/webp',
+  'image/heic': 'image/heic',
+  'image/heif': 'image/heif',
+}
+const IMAGE_EXT = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   png: 'image/png',
-  webp: 'image/webp',
+  apng: 'image/png',
   gif: 'image/gif',
+  webp: 'image/webp',
   heic: 'image/heic',
   heif: 'image/heif',
 }
+const GENERIC_TYPES = new Set(['', 'application/octet-stream', 'binary/octet-stream'])
 const MIN_FREE_BYTES = 30 * 1024 * 1024
 
-/** 通用文件选择器（绕过 Android 相册权限）可能返回空 type，用扩展名兜底识别图片 */
-export function isSupportedImage(file) {
-  if (!file) return false
-  if (SUPPORTED.test(file.type)) return true
-  if (file.type) return false
-  const ext = (file.name?.split('.').pop() || '').toLowerCase()
-  return !!EXT_MIME[ext]
+function normalizeType(type) {
+  return String(type || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase()
 }
 
 function extOfName(file) {
-  return (file?.name?.split('.').pop() || '').toLowerCase()
+  const name = file?.name || ''
+  const dot = name.lastIndexOf('.')
+  if (dot < 0) return ''
+  return name.slice(dot + 1).trim().toLowerCase()
+}
+
+/**
+ * 仅识别受支持的图片文件：
+ * - 文件名为图片扩展名时，允许 MIME 为空、通用二进制（部分文件管理器/Android 内容提供器返回
+ *   application/octet-stream）或标准图片 MIME；PNG 兼容 image/x-png、image/apng 等别名
+ * - 无扩展名（如 Android content:// 临时文件名）时按图片 MIME 判断
+ * - 其余（txt/pdf/视频等非图片扩展名或非图片 MIME）一律拒绝
+ */
+export function isSupportedImage(file) {
+  if (!file) return false
+  const type = normalizeType(file.type)
+  const ext = extOfName(file)
+  const mime = IMAGE_MIME[type]
+  if (ext) {
+    if (IMAGE_EXT[ext]) return GENERIC_TYPES.has(type) || !!mime
+    return false
+  }
+  return !!mime
 }
 
 function mimeOf(file) {
-  if (SUPPORTED.test(file.type)) return file.type
-  return EXT_MIME[extOfName(file)] || file.type || 'image/jpeg'
-}
-
-const VIDEO_EXT = {
-  mp4: 'video/mp4',
-  mov: 'video/quicktime',
-  m4v: 'video/x-m4v',
-  webm: 'video/webm',
-  mkv: 'video/x-matroska',
-  avi: 'video/x-msvideo',
-  '3gp': 'video/3gpp',
-}
-
-/** 视频导入界面预留：先识别常见视频，供导入面板分类展示 */
-export function isSupportedVideo(file) {
-  if (!file) return false
-  if (/^video\//i.test(file.type)) return true
-  if (file.type) return false
-  return !!VIDEO_EXT[extOfName(file)]
-}
-
-/** 将选择器返回的文件按图片 / 视频 / 不支持分类，供导入面板预览与勾选 */
-export function classifyPickedFiles(files) {
-  const out = { images: [], videos: [], others: [] }
-  for (const file of Array.from(files || [])) {
-    if (isSupportedImage(file)) out.images.push(file)
-    else if (isSupportedVideo(file)) out.videos.push(file)
-    else out.others.push(file)
-  }
-  return out
+  const type = normalizeType(file.type)
+  return IMAGE_MIME[type] || IMAGE_EXT[extOfName(file)] || 'image/jpeg'
 }
 
 /**

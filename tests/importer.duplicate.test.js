@@ -96,8 +96,7 @@ describe('导入重复校验', () => {
     expect(scan.hashes[0]).toHaveLength(64)
   })
 
-  it('默认跳过重复；确认继续后导入并标记 isDuplicate，复用同哈希资源不重复写文件', async () => {
-    const file = makeFile('first.jpg', 'duplicate-content')
+  it('默认跳过重复；确认继续后导入并标记 isDuplicate，复用同哈希资源不重复写文件', async () => {    const file = makeFile('first.jpg', 'duplicate-content')
     const hash = await sha256File(file)
     const paths = {
       fileHandle: `${hash.slice(0, 2)}/${hash}.jpg`,
@@ -144,5 +143,26 @@ describe('导入重复校验', () => {
     expect(duplicate.thumbSmall).toBe(paths.thumbSmall)
     expect(duplicate.thumbMedium).toBe(paths.thumbMedium)
     expect(duplicate.captionStatus).toBe('candidate')
+  })
+
+  it('PNG（含 x-png/空 MIME 别名）可正常导入，非图片文件被拒绝且不落库', async () => {
+    const aliasPng = makeFile('alias.png', 'png-content-x', 'image/x-png')
+    const emptyMimePng = makeFile('empty.png', 'png-content-y', '')
+    const text = { name: 'note.txt', type: 'text/plain', size: 3 }
+
+    const result = await importFiles([aliasPng, emptyMimePng, text])
+    expect(result.imported).toBe(2)
+    expect(result.failed).toBe(1)
+    expect(result.errors).toEqual(['note.txt: 不支持的格式'])
+    expect(result.duplicateImported).toBe(0)
+
+    const rows = await db.allImages()
+    expect(rows.map((r) => r.originalName).sort()).toEqual(['alias.png', 'empty.png'])
+    for (const row of rows) {
+      expect(row.mime).toBe('image/png')
+      expect(row.fileHandle.endsWith('.png')).toBe(true)
+      expect(row.width).toBe(100)
+      expect(row.height).toBe(80)
+    }
   })
 })
