@@ -4,11 +4,13 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { useCriticalTask } from '@/composables/useCriticalTask'
+import { usePageBack } from '@/composables/usePageBack'
 import AppIcon from '@/components/AppIcon.vue'
 
 const store = useAppStore()
 const { show } = useToast()
 const router = useRouter()
+const goBack = usePageBack('/')
 
 const newName = ref('')
 const newCategory = ref('')
@@ -128,7 +130,7 @@ async function confirmMerge(tag) {
 
 function searchTag(tag) {
   store.startSearchWith([tag.id])
-  router.push('/search')
+  router.push('/library')
 }
 
 onMounted(refresh)
@@ -136,10 +138,15 @@ onMounted(refresh)
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <div>
-        <h1>标签</h1>
-        <div class="sub">{{ store.tags.length }} 个标签 · 用于检索与个性推荐</div>
+    <div class="page-head sub-head">
+      <div class="head-left">
+        <button class="back-btn" type="button" aria-label="返回" @click="goBack">
+          <AppIcon name="arrowLeft" :size="18" />
+        </button>
+        <div>
+          <h1>标签</h1>
+          <div class="sub">{{ store.tags.length }} 个标签 · 用于检索与个性推荐</div>
+        </div>
       </div>
     </div>
 

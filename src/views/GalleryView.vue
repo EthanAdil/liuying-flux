@@ -2,11 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useToast } from '@/composables/useToast'
 import { useDialogFocus } from '@/composables/useDialogFocus'
+import { useSideMenu } from '@/composables/useSideMenu'
 import { BASE_URL } from '@/config'
 import AppIcon from '@/components/AppIcon.vue'
 import ZoomableImage from '@/components/ZoomableImage.vue'
 
 const { show } = useToast()
+const { openMenu } = useSideMenu()
 const data = ref({ photos: [], fetchedAt: '', source: '' })
 const loading = ref(true)
 const selectedTag = ref('')
@@ -256,6 +258,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <!-- 顶部工具条：悬浮在图片/瀑布流之上，不占用独立布局高度 -->
     <div class="toolbar" :class="{ hidden: view === 'full' && !chromeVisible }">
       <div class="tools">
+        <button class="icon-btn menu-btn" type="button" title="菜单" aria-label="打开菜单" @click="openMenu">
+          <AppIcon name="menu" :size="19" />
+        </button>
         <span class="count">{{ filtered.length }} 张</span>
         <div class="seg">
           <button :class="{ on: view === 'grid' }" @click="setView('grid')">
@@ -534,7 +539,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   transition: background 0.15s ease, color 0.15s ease;
 }
 .seg button.on { background: var(--accent); color: #fff; }
-.filter-btn {
+.filter-btn,
+.menu-btn {
   width: 44px;
   height: 44px;
   border-radius: 50%;

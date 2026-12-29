@@ -103,13 +103,14 @@ button { font: inherit; cursor: pointer; color: inherit; touch-action: manipulat
   right: var(--bottom-inset);
   bottom: calc(var(--safe-bottom) + var(--tabbar-gap));
   height: var(--tabbar-h);
-  max-width: var(--bottom-max-w);
+  max-width: 360px;
   margin: 0 auto;
   display: flex;
   align-items: stretch;
-  padding: 0 4px;
+  gap: 4px;
+  padding: 4px;
   border-radius: var(--bottom-nav-radius);
-  background: rgba(14, 14, 20, 0.68);
+  background: rgba(14, 14, 20, 0.72);
   backdrop-filter: blur(22px) saturate(1.5);
   -webkit-backdrop-filter: blur(22px) saturate(1.5);
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -121,35 +122,33 @@ button { font: inherit; cursor: pointer; color: inherit; touch-action: manipulat
   flex: 1;
   min-width: 0;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  font-size: var(--bottom-font-nav);
+  gap: 7px;
+  border-radius: calc(var(--bottom-nav-radius) - 5px);
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 650;
   letter-spacing: 0.2px;
   color: var(--text-3);
-  transition: color 0.15s ease;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
-.tabbar a .app-icon { transition: transform 0.18s ease, color 0.15s ease; }
-.tabbar a.active { color: var(--text); }
-.tabbar a.active .app-icon { color: var(--accent); transform: translateY(-1px); }
-.tabbar a.active::after {
-  content: '';
-  position: absolute;
-  top: 4px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--accent);
-  opacity: 0.9;
+.tabbar a .app-icon { transition: color 0.15s ease, transform 0.18s ease; }
+.tabbar a:active { background: rgba(255, 255, 255, 0.05); }
+.tabbar a.active {
+  color: #fff;
+  background: linear-gradient(180deg, rgba(255, 45, 85, 0.22), rgba(255, 45, 85, 0.12));
+  border-color: rgba(255, 45, 85, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
+.tabbar a.active .app-icon { color: var(--accent-2); }
 
 /* ---------- 页面通用 ---------- */
 .page {
   height: 100%;
   overflow-y: auto;
   padding: var(--page-pad);
-  padding-bottom: calc(var(--tabbar-space) + var(--page-pad) + var(--bottom-offset));
+  padding-bottom: calc(var(--safe-bottom) + var(--page-pad) + 16px);
   background: var(--bg-page);
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
@@ -169,6 +168,23 @@ button { font: inherit; cursor: pointer; color: inherit; touch-action: manipulat
 .page-head h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: 0.4px; }
 .page-head .sub { margin-top: 3px; font-size: 12px; color: var(--text-3); }
 .page-head .head-actions { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.page-head.sub-head { align-items: center; }
+.head-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.head-left > div { min-width: 0; }
+.back-btn {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  transition: background 0.15s ease, transform 0.14s ease;
+}
+.back-btn:active { background: var(--surface-3); transform: scale(0.94); }
 
 h1, h2, h3, p { margin-top: 0; }
 .muted { color: var(--text-2); font-size: 13px; line-height: 1.6; }
@@ -439,6 +455,9 @@ button.chip:active { transform: scale(0.97); }
 }
 .toast-enter-active, .toast-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
 .toast-enter-from, .toast-leave-to { opacity: 0; transform: translate(-50%, 8px); }
+/* 二级页隐藏底部导航后，提示条与更新横幅贴近底部安全区 */
+.app-shell:not(.has-tabbar) .toast { bottom: calc(var(--safe-bottom) + 72px); }
+.app-shell:not(.has-tabbar) .update-banner { bottom: calc(var(--safe-bottom) + 14px); }
 
 /* ---------- 骨架屏 ---------- */
 .skeleton {
@@ -464,7 +483,7 @@ button.chip:active { transform: scale(0.97); }
 
 @media (min-width: 720px) {
   :root { --page-pad: 24px; }
-  .page { padding: 20px var(--page-pad); padding-bottom: calc(var(--tabbar-space) + 28px); }
+  .page { padding: 20px var(--page-pad); padding-bottom: calc(var(--safe-bottom) + 28px); }
   .page-head { margin: -20px calc(var(--page-pad) * -1) 16px; padding-left: var(--page-pad); padding-right: var(--page-pad); }
   .media-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
 }

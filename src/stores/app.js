@@ -45,8 +45,8 @@ export const useAppStore = defineStore('app', () => {
   const bag = ref(null)
   const loading = ref(false)
   const initialized = ref(false)
-  const pendingFeed = ref(null) // { ids, startIndex }，由检索页设置，FeedView 优先消费
-  const pendingSearch = ref(null) // { tagIds }，由标签页设置，SearchView 挂载时消费
+  const pendingFeed = ref(null) // { ids, startIndex }，由图库页设置，FeedView 优先消费
+  const pendingSearch = ref(null) // { tagIds }，由标签页设置，LibraryView 挂载时消费
   const persistState = ref('unknown') // unknown | granted | denied | unsupported
   const roundMetrics = ref(createRoundMetrics())
   let lastEventTagIds = null
@@ -520,7 +520,7 @@ export const useAppStore = defineStore('app', () => {
     pendingFeed.value = { ids: [...ids], startIndex }
   }
 
-  /** 标签页跳转检索：预选标签，SearchView 挂载时消费 */
+  /** 标签页跳转图库：预选标签，LibraryView 挂载时消费 */
   function startSearchWith(tagIds = []) {
     pendingSearch.value = { tagIds: [...tagIds] }
   }

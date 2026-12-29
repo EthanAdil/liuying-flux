@@ -7,7 +7,9 @@ const props = defineProps({
   image: { type: Object, required: true },
   selectable: { type: Boolean, default: false },
   selected: { type: Boolean, default: false },
+  playable: { type: Boolean, default: false },
 })
+const emit = defineEmits(['play'])
 
 // 仅当瓦片进入视口附近时才读取 OPFS / 创建对象 URL，离屏后释放，避免千张图全量预取
 const tile = ref(null)
@@ -51,6 +53,16 @@ const label = computed(() => props.image.caption || props.image.originalName)
     <span v-if="selectable" class="pick" :class="{ on: selected }">
       <AppIcon v-if="selected" name="check" :size="13" :stroke="2.4" />
     </span>
+
+    <button
+      v-else-if="playable"
+      class="play-btn"
+      type="button"
+      aria-label="从这里刷图"
+      @click.stop="emit('play')"
+    >
+      <AppIcon name="play" :size="13" />
+    </button>
   </div>
 </template>
 
@@ -118,4 +130,25 @@ const label = computed(() => props.image.caption || props.image.originalName)
   backdrop-filter: blur(4px);
 }
 .pick.on { background: var(--accent); border-color: var(--accent); }
+.play-btn {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(12, 12, 18, 0.72);
+  color: #fff;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: transform 0.14s ease, background 0.15s ease;
+}
+.play-btn::before { content: ''; position: absolute; inset: -7px; border-radius: 50%; }
+.play-btn:active { transform: scale(0.92); background: var(--accent); }
+.play-btn .app-icon { margin-left: 1px; }
 </style>

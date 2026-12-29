@@ -13,9 +13,11 @@ import LikeHeart from '@/components/LikeHeart.vue'
 import HeartBurst from '@/components/HeartBurst.vue'
 import ZoomableImage from '@/components/ZoomableImage.vue'
 import { useCriticalTask } from '@/composables/useCriticalTask'
+import { useSideMenu } from '@/composables/useSideMenu'
 
 const store = useAppStore()
 const { show } = useToast()
+const { openMenu } = useSideMenu()
 
 const activeId = ref(null)
 // 切图方向：驱动 300ms 切换动画（next 上滑进入，prev 下滑进入）
@@ -134,7 +136,7 @@ async function advance() {
       await store.resetFeed()
       next = store.nextImage()
       if (next === undefined) {
-        show('还没有图片，去「资源」页导入吧')
+        show('还没有图片，去「图库」页导入吧')
         return
       }
     }
@@ -291,6 +293,17 @@ watch(() => store.images.length, async () => {
 
 <template>
   <div class="feed">
+    <!-- 空图库 / 加载中也要保留二级菜单入口（有图时使用顶部浮层内的菜单按钮） -->
+    <button
+      v-if="!activeImage"
+      class="menu-btn empty-menu-btn"
+      type="button"
+      aria-label="打开菜单"
+      @click.stop="openMenu"
+    >
+      <AppIcon name="menu" :size="19" />
+    </button>
+
     <template v-if="activeImage">
       <!-- 同图虚化层铺底：图片按 contain 完整展示，两侧留白不再空洞 -->
       <img v-if="blurUrl" :src="blurUrl" class="photo-blur" alt="" aria-hidden="true" draggable="false" />
@@ -311,8 +324,11 @@ watch(() => store.images.length, async () => {
         @zoom="onPhotoZoom"
       />
 
-      <!-- 顶部：模式与进度，轻量浮层 -->
+      <!-- 顶部：二级菜单、模式与进度，轻量浮层 -->
       <div class="chrome-top" :class="{ hidden: !chromeVisible }">
+        <button class="menu-btn" type="button" aria-label="打开菜单" @click.stop="openMenu">
+          <AppIcon name="menu" :size="19" />
+        </button>
         <button class="mode" @click="toggleMode">
           <AppIcon name="sparkles" :size="14" />
           {{ feedModeLabel }}
@@ -435,22 +451,39 @@ watch(() => store.images.length, async () => {
   transition: opacity 0.18s ease, transform 0.18s ease;
 }
 .chrome-top.hidden { opacity: 0; transform: translateY(-6px); pointer-events: none; }
+.menu-btn,
 .mode {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   height: 44px;
-  padding: 0 14px;
   border: 1px solid var(--glass-border);
-  border-radius: 999px;
   background: var(--glass);
   color: #fff;
-  font-size: 12.5px;
   backdrop-filter: blur(16px) saturate(1.4);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
   transition: background 0.15s ease, transform 0.14s ease;
 }
+.menu-btn {
+  flex: none;
+  width: 44px;
+  padding: 0;
+  border-radius: 50%;
+}
+.mode {
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+}
+.menu-btn:active,
 .mode:active { background: var(--glass-strong); transform: scale(0.97); }
+.empty-menu-btn {
+  position: absolute;
+  top: calc(10px + var(--safe-top));
+  left: 12px;
+  z-index: 10;
+}
 .progress {
   padding: 0 4px;
   font-size: 12px;
