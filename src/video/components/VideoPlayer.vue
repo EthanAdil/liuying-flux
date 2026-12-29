@@ -3,7 +3,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTapGesture } from '@/composables/useTapGesture'
 import { formatDuration } from '../media/videoMedia'
 import { createPlaybackStateMachine } from '../services/playbackState'
+import {
+  LONG_PRESS_RATE,
+  PLAYBACK_RATES,
+  formatPlaybackRate,
+} from '../services/playbackRate'
 import VideoIcon from './VideoIcon.vue'
+import VideoRateSheet from './VideoRateSheet.vue'
 
 /**
  * 视频播放器基础控件（独立于图片展示链路）
@@ -27,7 +33,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['tap', 'double-tap', 'ended', 'state', 'progress'])
 
-const RATES = [1, 1.25, 1.5, 2, 0.75]
+const LONG_PRESS_DELAY = 350
 
 const stageEl = ref(null)
 const videoEl = ref(null)
@@ -44,12 +50,15 @@ const scrubbing = ref(false)
 const loopInner = ref(props.loop)
 const playbackRate = ref(1)
 const seekingPreview = ref(null)
+const rateSheetOpen = ref(false)
+const longPressActive = ref(false)
 
 let autoplayAttempted = false
 let resumeOnActive = false
 let gesture = null
 let watchedMs = 0
 let lastTime = 0
+let longPressTimer = 0
 
 const controlsShown = computed(() => (props.controlled ? props.visible : controlsVisible.value))
 
@@ -111,9 +120,74 @@ const tap = useTapGesture({
   },
 })
 
+function clearLongPressTimer() {
+  if (longPressTimer) {
+    window.clearTimeout(longPressTimer)
+    longPressTimer = 0
+  }
+}
+
+/** 长按画面进入临时倍速（抖音式 2.0x 长按加速）：松手/移动/失活立即恢复原倍速 */
+function startLongPressBoost() {
+  const el = videoEl.value
+  if (!el || !props.src || state.value === 'error') return
+  if (longPressActive.value) return
+  longPressTimer = 0
+  longPressActive.value = true
+  // 已播放结束时长按视为从头以 2x 回放，松手后按用户原倍速继续播放
+  if (state.value === 'ended') {
+    try {
+      el.currentTime = 0
+    } catch {
+      /* ignore */
+    }
+    currentTime.value = 0
+  }
+  try {
+    el.playbackRate = LONG_PRESS_RATE
+  } catch {
+    /* ignore */
+  }
+  if (el.paused) {
+    try {
+      const p = el.play()
+      if (p && typeof p.catch === 'function') p.catch(() => undefined)
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    navigator.vibrate?.(12)
+  } catch {
+    /* 忽略不支持振动的环境 */
+  }
+}
+
+function scheduleLongPress() {
+  clearLongPressTimer()
+  longPressTimer = window.setTimeout(startLongPressBoost, LONG_PRESS_DELAY)
+}
+
+function cancelLongPress({ restore = true } = {}) {
+  clearLongPressTimer()
+  if (!longPressActive.value) return
+  longPressActive.value = false
+  const el = videoEl.value
+  if (restore && el) {
+    try {
+      el.playbackRate = playbackRate.value
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 function onPointerDown(e) {
   if (e.pointerType === 'mouse' && e.button !== 0) return
-  if (e.target?.closest?.('.vp-controls, button, input, a')) return
+  if (gesture) return
+  if (e.target?.closest?.('.vp-controls, button, input, a, select')) return
+  // 阻止浏览器把纵向拖动识别为页面滚动/原生手势，否则移动端会触发 pointercancel 导致切图失效
+  if (e.cancelable) e.preventDefault()
   const el = videoEl.value
   const width = stageEl.value?.getBoundingClientRect?.().width || 0
   gesture = {
@@ -124,6 +198,7 @@ function onPointerDown(e) {
     startTime: el?.currentTime || 0,
     width,
   }
+  scheduleLongPress()
   try {
     stageEl.value?.setPointerCapture?.(e.pointerId)
   } catch {
@@ -136,11 +211,16 @@ function onPointerMove(e) {
   if (!g || g.id !== e.pointerId) return
   const dx = e.clientX - g.x
   const dy = e.clientY - g.y
-  if (g.mode === 'pending' && Math.hypot(dx, dy) > 12) {
+  const distance = Math.hypot(dx, dy)
+  if (distance > 8) clearLongPressTimer()
+  if (longPressActive.value && distance > 18) cancelLongPress()
+  if (g.mode === 'pending' && distance > 12) {
+    cancelLongPress()
     tap.cancelPending()
     // 方向锁定：左右拖动 → 调进度；上下/其他方向交由外层切图或忽略
     g.mode = props.dragSeek && Math.abs(dx) > Math.abs(dy) ? 'seek' : 'ignore'
   }
+  if (g.mode === 'seek' && e.cancelable) e.preventDefault()
   if (g.mode === 'seek') {
     const el = videoEl.value
     const total = Number.isFinite(el?.duration) && el.duration > 0 ? el.duration : duration.value
@@ -169,6 +249,13 @@ function onPointerUp(e) {
   } catch {
     /* ignore */
   }
+  clearLongPressTimer()
+  if (longPressActive.value) {
+    // 长按倍速松手：恢复用户选定倍速，且不触发单击/双击
+    cancelLongPress()
+    tap.cancelPending()
+    return
+  }
   if (g.mode === 'seek') {
     scrubbing.value = false
     seekingPreview.value = null
@@ -186,6 +273,7 @@ function onPointerCancel() {
   gesture = null
   scrubbing.value = false
   seekingPreview.value = null
+  cancelLongPress()
   tap.cancelPending()
 }
 
@@ -213,6 +301,8 @@ function tryAutoplay() {
 }
 
 function resetPlayback() {
+  cancelLongPress({ restore: false })
+  rateSheetOpen.value = false
   currentTime.value = 0
   duration.value = 0
   errorMessage.value = ''
@@ -381,11 +471,23 @@ function onSeekEnd() {
   emitProgress()
 }
 
-function cycleRate() {
-  const idx = RATES.indexOf(playbackRate.value)
-  const next = RATES[(idx + 1) % RATES.length]
+function applyRate(next) {
+  if (!PLAYBACK_RATES.includes(next)) return
   playbackRate.value = next
-  if (videoEl.value) videoEl.value.playbackRate = next
+  if (videoEl.value) {
+    try {
+      videoEl.value.playbackRate = longPressActive.value ? LONG_PRESS_RATE : next
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function openRateSheet() {
+  if (!props.src) return
+  cancelLongPress()
+  tap.cancelPending()
+  rateSheetOpen.value = true
 }
 
 function toggleLoop() {
@@ -395,6 +497,8 @@ function toggleLoop() {
 
 function onVisibilityChange() {
   if (document.hidden) {
+    cancelLongPress()
+    rateSheetOpen.value = false
     videoEl.value?.pause?.()
     buffering.value = false
   }
@@ -426,6 +530,8 @@ watch(
     const el = videoEl.value
     if (!el) return
     if (!value) {
+      cancelLongPress()
+      rateSheetOpen.value = false
       if (!el.paused) {
         resumeOnActive = true
         el.pause()
@@ -458,6 +564,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   tap.cancel()
+  cancelLongPress({ restore: false })
   gesture = null
   const el = videoEl.value
   if (el) {
@@ -473,11 +580,12 @@ onBeforeUnmount(() => {
   <div
     ref="stageEl"
     class="vp"
-    :class="{ 'controls-hidden': !controlsShown }"
+    :class="{ 'controls-hidden': !controlsShown, 'boost-active': longPressActive }"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
     @pointercancel="onPointerCancel"
+    @contextmenu.prevent
   >
     <video
       ref="videoEl"
@@ -515,6 +623,14 @@ onBeforeUnmount(() => {
       <span class="vp-big-circle"><VideoIcon :name="bigIcon" :size="28" /></span>
       <span v-if="autoplayBlocked" class="vp-big-tip">点击播放</span>
     </button>
+
+    <Transition name="boost">
+      <div v-if="longPressActive" class="vp-boost" role="status" aria-live="polite">
+        <span class="vp-boost-pulse" aria-hidden="true"></span>
+        <span class="vp-boost-main">{{ formatPlaybackRate(LONG_PRESS_RATE) }} 倍速播放中</span>
+        <span class="vp-boost-sub">松手恢复 {{ formatPlaybackRate(playbackRate) }}</span>
+      </div>
+    </Transition>
 
     <div v-if="seekingPreview != null" class="vp-seek-preview" aria-hidden="true">
       {{ formatDuration(seekingPreview * 1000) }}
@@ -567,8 +683,18 @@ onBeforeUnmount(() => {
         <span class="vp-time">
           {{ formatDuration(currentTime * 1000) }} / {{ formatDuration(duration * 1000) }}
         </span>
-        <button class="vp-text-btn" type="button" aria-label="切换倍速" @click="cycleRate">
-          {{ playbackRate }}x
+        <button
+          class="vp-rate-btn"
+          :class="{ boosted: longPressActive }"
+          type="button"
+          aria-label="播放倍速"
+          aria-haspopup="dialog"
+          :aria-expanded="rateSheetOpen"
+          title="倍速播放"
+          @click="openRateSheet"
+        >
+          <span class="vp-rate-val">{{ formatPlaybackRate(playbackRate) }}</span>
+          <span class="vp-rate-caret" aria-hidden="true">▾</span>
         </button>
         <button
           class="vp-btn vp-btn-sm"
@@ -587,6 +713,13 @@ onBeforeUnmount(() => {
     </div>
 
     <slot name="overlay"></slot>
+
+    <VideoRateSheet
+      :open="rateSheetOpen"
+      :model-value="playbackRate"
+      @update:model-value="applyRate"
+      @close="rateSheetOpen = false"
+    />
   </div>
 </template>
 
@@ -599,7 +732,11 @@ onBeforeUnmount(() => {
   place-items: center;
   background: #000;
   overflow: hidden;
-  touch-action: manipulation;
+  /* 视频舞台自行处理拖动/切图/点击手势，禁止浏览器接管纵向滚动与缩放手势 */
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 .vp-video {
   width: 100%;
@@ -608,6 +745,9 @@ onBeforeUnmount(() => {
   object-fit: contain;
   background: #000;
   display: block;
+  /* 指针事件统一由外层舞台处理，避免移动端 video 原生手势抢占导致滑动/点击失效 */
+  pointer-events: none;
+  -webkit-user-drag: none;
 }
 .vp-loading {
   position: absolute;
@@ -656,6 +796,44 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.5;
 }
+
+.vp-boost {
+  position: absolute;
+  left: 50%;
+  top: calc(72px + var(--safe-top));
+  z-index: 5;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(18, 18, 24, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(14px) saturate(1.3);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  color: #fff;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.vp-boost-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 0 rgba(255, 45, 85, 0.55);
+  animation: vp-boost-pulse 1.1s ease-out infinite;
+}
+.vp-boost-main { font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.vp-boost-sub { font-size: 11px; color: rgba(255, 255, 255, 0.66); }
+@keyframes vp-boost-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 45, 85, 0.55); }
+  70% { box-shadow: 0 0 0 7px rgba(255, 45, 85, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 45, 85, 0); }
+}
+.boost-enter-active, .boost-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
+.boost-enter-from, .boost-leave-to { opacity: 0; transform: translate(-50%, -6px); }
 
 .vp-seek-preview {
   position: absolute;
@@ -789,19 +967,37 @@ onBeforeUnmount(() => {
 .vp-btn:active { background: rgba(255, 255, 255, 0.14); transform: scale(0.94); }
 .vp-btn.on { color: var(--accent-2); }
 .vp-btn-sm { width: 32px; height: 32px; }
-.vp-text-btn {
+.vp-rate-btn {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   height: 32px;
-  padding: 0 7px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
   color: #fff;
   font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  transition: background 0.15s ease;
+  letter-spacing: 0.2px;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background 0.15s ease, transform 0.14s ease, border-color 0.15s ease;
 }
-.vp-text-btn:active { background: rgba(255, 255, 255, 0.14); }
+.vp-rate-btn:active { transform: scale(0.94); background: rgba(255, 255, 255, 0.2); }
+.vp-rate-btn.boosted {
+  border-color: rgba(255, 45, 85, 0.72);
+  background: rgba(255, 45, 85, 0.24);
+}
+.vp-rate-caret {
+  font-size: 8px;
+  line-height: 1;
+  opacity: 0.72;
+  transform: translateY(-0.5px);
+}
 .vp-time {
   flex: none;
   margin-left: 4px;

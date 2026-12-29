@@ -318,7 +318,7 @@ watch(
       <Transition name="hint">
         <div v-if="hintVisible" class="hint" @click="dismissHint">
           <AppIcon name="arrowUp" :size="16" />
-          上滑切换 · 双击喜欢 · 视频左右拖动调进度
+          上滑切换 · 双击喜欢 · 长按倍速 · 左右拖动调进度
         </div>
       </Transition>
 

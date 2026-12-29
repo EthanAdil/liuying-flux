@@ -38,6 +38,8 @@ function ignoredTarget(target) {
 function onPointerDown(e) {
   if (e.pointerType === 'mouse' && e.button !== 0) return
   if (ignoredTarget(e.target)) return
+  // 移动端必须阻止浏览器接管纵向手势，否则会触发 pointercancel 使切图无效
+  if (e.cancelable) e.preventDefault()
   swipe.start(e)
 }
 
@@ -83,6 +85,9 @@ function onPointerCancel() {
   position: absolute;
   inset: 0;
   background: #000;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 /* 混合流中视频控制条位于配文浮层上方、右侧避让操作列，底部让出悬浮导航 */
 .video-stage :deep(.vp-controls) {

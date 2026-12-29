@@ -257,6 +257,8 @@ function onPointerDown(e) {
   if (isTrash.value || !current.value) return
   if (e.pointerType === 'mouse' && e.button !== 0) return
   if (e.target?.closest?.('.vp-controls, button, input, a')) return
+  // 阻止浏览器接管纵向手势，避免移动端触发 pointercancel 导致上下滑切换失效
+  if (e.cancelable) e.preventDefault()
   swipe.start(e)
 }
 
@@ -461,7 +463,7 @@ onBeforeUnmount(() => {
       <Transition name="hint">
         <div v-if="showHint" class="vd-hint" @click="dismissHint">
           <AppIcon name="arrowUp" :size="16" />
-          上滑下一段 · 双击喜欢 · 左右拖动调进度
+          上滑下一段 · 双击喜欢 · 长按倍速 · 左右拖动调进度
         </div>
       </Transition>
 
@@ -559,7 +561,8 @@ onBeforeUnmount(() => {
   background: #000;
   overflow: hidden;
   user-select: none;
-  touch-action: manipulation;
+  /* 视频详情自行处理纵向切视频/横向调进度/点击，禁止浏览器手势抢占 */
+  touch-action: none;
 }
 .vd-player {
   position: absolute;
