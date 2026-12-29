@@ -1,4 +1,7 @@
-import { db, getDB } from './db'
+import { eventRepo } from '../repositories/eventRepo'
+import { mediaRepo } from '../repositories/mediaRepo'
+import { settingRepo } from '../repositories/settingRepo'
+import { tagRepo } from '../repositories/tagRepo'
 
 // 推荐默认参数（可用 settings 表里 rec.<key> 覆盖，设置页可调）
 export const DEFAULTS = {
@@ -138,7 +141,7 @@ async function loadSettings(force = false) {
     return { ...settingsCache }
   }
   const raw = {}
-  const rows = await (await getDB()).getAll('settings')
+  const rows = await settingRepo.getAllSettings()
   for (const row of rows) {
     const key = String(row.key).startsWith('rec.') ? row.key.slice(4) : null
     if (key && key in DEFAULTS && typeof row.value === 'number' && Number.isFinite(row.value)) {
@@ -157,14 +160,14 @@ export async function getRecSettings() {
 export async function saveRecSetting(key, value) {
   if (!(key in DEFAULTS)) throw new Error('未知推荐参数')
   const safe = clampSettings({ [key]: value })[key]
-  await db.setSetting(`rec.${key}`, safe)
+  await settingRepo.setSetting(`rec.${key}`, safe)
   invalidateSettingsCache()
   return safe
 }
 
 export async function resetRecSettings() {
   for (const key of Object.keys(DEFAULTS)) {
-    await db.deleteSetting(`rec.${key}`)
+    await settingRepo.deleteSetting(`rec.${key}`)
   }
   invalidateSettingsCache()
   return { ...DEFAULTS }
@@ -521,7 +524,7 @@ function buildReason(img, ctx, cfg, now, colorSim, captionSim, tags) {
 
 export async function buildFeed(mode, options = {}) {
   const now = Date.now()
-  const all = await db.allImages()
+  const all = await mediaRepo.allImages()
   const only = options.onlyIds ? new Set(options.onlyIds) : null
   const exclude = options.excludeIds ? new Set(options.excludeIds) : null
   const usable = all.filter(
@@ -532,9 +535,9 @@ export async function buildFeed(mode, options = {}) {
 
   const cfg = clampSettings({ ...(await loadSettings()), ...(options.settings || {}) })
   const [allEvents, tagRows, tags] = await Promise.all([
-    db.allEvents(),
-    getDB().then((database) => database.getAll('imageTags')),
-    db.allTags ? db.allTags() : Promise.resolve([]),
+    eventRepo.allEvents(),
+    tagRepo.allImageTags(),
+    tagRepo.allTags(),
   ])
   const usableIds = new Set(ids)
   // 回收站图片不参与画像与近期喜欢（恢复后事件仍在，会自动重新计入）

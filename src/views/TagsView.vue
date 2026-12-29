@@ -3,7 +3,6 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
-import { getDB } from '@/services/db'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 import AppIcon from '@/components/AppIcon.vue'
 
@@ -46,10 +45,7 @@ const groupedTags = computed(() => {
 
 async function refresh() {
   await store.loadTags()
-  const rows = await (await getDB()).getAll('imageTags')
-  const next = {}
-  for (const row of rows) next[row.tagId] = (next[row.tagId] || 0) + 1
-  counts.value = next
+  counts.value = await store.getTagCounts()
 }
 
 async function addTag() {

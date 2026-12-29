@@ -1,4 +1,6 @@
-import { db, getDB } from './db'
+import { eventRepo } from '../repositories/eventRepo'
+import { mediaRepo } from '../repositories/mediaRepo'
+import { tagRepo } from '../repositories/tagRepo'
 
 export const INSIGHTS_DAYS = 7
 
@@ -10,11 +12,10 @@ export const INSIGHTS_DAYS = 7
  */
 export async function computeBrowseInsights({ days = INSIGHTS_DAYS, now = Date.now() } = {}) {
   const since = now - days * 86400000
-  const database = await getDB()
   const [events, images, rels] = await Promise.all([
-    db.eventsSince(since),
-    db.allImages(),
-    database.getAll('imageTags'),
+    eventRepo.eventsSince(since),
+    mediaRepo.allImages(),
+    tagRepo.allImageTags(),
   ])
   const liveIds = new Set(images.filter((img) => !img.isDeleted).map((img) => img.id))
   const tagsByImage = new Map()
@@ -65,4 +66,37 @@ export async function computeBrowseInsights({ days = INSIGHTS_DAYS, now = Date.n
     sameTagRate: pairs ? sameTagPairs / pairs : 0,
     pairs,
   }
+}
+
+/**
+ * 设置页数据概览：图片/标签/事件统计与 Top 标签分布。
+ * 由服务层聚合仓储数据，视图不再直接访问 IndexedDB。
+ */
+export async function computeLibraryStats() {
+  const [images, tags, imageTags, eventCount] = await Promise.all([
+    mediaRepo.allImages(),
+    tagRepo.allTags(),
+    tagRepo.allImageTags(),
+    eventRepo.countEvents(),
+  ])
+  const live = images.filter((img) => !img.isDeleted)
+  const tagMap = new Map(tags.map((t) => [t.id, t]))
+  const countMap = new Map()
+  for (const rel of imageTags) {
+    if (!tagMap.has(rel.tagId)) continue
+    countMap.set(rel.tagId, (countMap.get(rel.tagId) || 0) + 1)
+  }
+  const dist = [...countMap.entries()]
+    .map(([id, count]) => ({ ...tagMap.get(id), count }))
+    .sort((a, b) => b.count - a.count)
+  const stats = {
+    images: live.length,
+    tags: tags.length,
+    events: eventCount,
+    candidates: live.filter((img) => img.captionStatus === 'candidate').length,
+    views: live.reduce((sum, img) => sum + (img.viewCount || 0), 0),
+    favorites: live.filter((img) => img.isFavorite).length,
+    usedTags: dist.length,
+  }
+  return { stats, tagDist: dist.slice(0, 8) }
 }

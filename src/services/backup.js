@@ -1,11 +1,15 @@
-import { db, getDB } from './db'
+import { eventRepo } from '../repositories/eventRepo'
+import { mediaRepo } from '../repositories/mediaRepo'
+import { tagRepo } from '../repositories/tagRepo'
+import { settingRepo } from '../repositories/settingRepo'
+import { backupRepo } from '../repositories/backupRepo'
 import { pruneOrphanFiles, readFile, writeFile, writeFileStream } from './storage'
+import { assetPathsOf } from './media/registry'
 
 export const BACKUP_FORMAT = 'flux-backup'
 export const BACKUP_VERSION = 2
 export const BACKUP_MAGIC = 'FLUXBK2\n'
 const LEGACY_VERSION = 1
-const DATA_STORES = ['images', 'tags', 'imageTags', 'events', 'settings']
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -88,7 +92,7 @@ export function referencedPaths(images) {
   const seen = new Set()
   const out = []
   for (const img of images || []) {
-    for (const path of [img.fileHandle, img.thumbSmall, img.thumbMedium, img.posterPath]) {
+    for (const path of assetPathsOf(img)) {
       if (path && !seen.has(path)) {
         seen.add(path)
         out.push(path)
@@ -100,10 +104,13 @@ export function referencedPaths(images) {
 
 /** 收集导出所需数据；单独抽出便于测试与后续选择性导出扩展 */
 async function collectData() {
-  const [images, tags, events] = await Promise.all([db.allImages(), db.allTags(), db.allEvents()])
-  const database = await getDB()
-  const imageTags = await database.getAll('imageTags')
-  const settings = await database.getAll('settings')
+  const [images, tags, events, imageTags, settings] = await Promise.all([
+    mediaRepo.allImages(),
+    tagRepo.allTags(),
+    eventRepo.allEvents(),
+    tagRepo.allImageTags(),
+    settingRepo.getAllSettings(),
+  ])
   return { images, tags, imageTags, events, settings }
 }
 
@@ -206,17 +213,8 @@ function normalizeData(source, label = '备份数据') {
   }
 }
 
-/** 清空现有五张表后单事务写入，确保“覆盖恢复”不残留旧记录 */
 async function replaceDatabaseData(data) {
-  const database = await getDB()
-  const tx = database.transaction(DATA_STORES, 'readwrite')
-  for (const name of DATA_STORES) await tx.objectStore(name).clear()
-  for (const img of data.images) await tx.objectStore('images').put(img)
-  for (const tag of data.tags) await tx.objectStore('tags').put(tag)
-  for (const rel of data.imageTags) await tx.objectStore('imageTags').put(rel)
-  for (const ev of data.events) await tx.objectStore('events').put(ev)
-  for (const s of data.settings) await tx.objectStore('settings').put(s)
-  await tx.done
+  await backupRepo.replaceAllData(data)
 }
 
 function cleanupOrphans(images) {

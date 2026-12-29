@@ -8,8 +8,8 @@ import { useInfiniteSentinel, useProgressiveList } from '@/composables/useProgre
 import {
   checkImportDuplicates,
   collectFromDirectory,
-  isSupportedImage,
 } from '@/services/importer'
+import { mediaForFile, mediaOf } from '@/services/media/registry'
 import ImageTile from '@/components/ImageTile.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -24,11 +24,11 @@ const { show } = useToast()
 const UA = navigator.userAgent
 const isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(UA)
 const isAndroid = /Android/i.test(UA)
-// 仅上传图片：相册入口用 image/*（Android 13+ 直达系统照片选择器）；
+// 导入格式约束统一由媒体注册表提供：相册入口用 accept（Android 13+ 直达照片选择器），
 // 文件管理器入口显式限定图片格式，避免选中非图片文件。
-const PHOTO_ACCEPT = 'image/*'
-const IMAGE_FILE_ACCEPT =
-  '.jpg,.jpeg,.png,.gif,.webp,.heic,.heif,image/jpeg,image/png,image/gif,image/webp,image/heic,image/heif'
+const imageMedia = mediaOf({ type: 'image' })
+const PHOTO_ACCEPT = imageMedia.accept
+const IMAGE_FILE_ACCEPT = imageMedia.fileAccept
 const useDirPicker = typeof navigator.showDirectoryPicker === 'function'
 
 const isStandalone =
@@ -79,7 +79,7 @@ function importImages(files) {
   if (importType.value !== 'image') return
   const list = Array.from(files || [])
   if (!list.length) return
-  const images = list.filter(isSupportedImage)
+  const images = list.filter((file) => mediaForFile(file)?.type === 'image')
   if (!images.length) {
     show('仅支持 JPG / PNG / GIF / WebP 等图片格式')
     return

@@ -1,81 +1,16 @@
-import { db } from './db'
-import { generateCaption, readTakenAt } from './captioner'
-import {
-  deleteFile,
-  dominantColor,
-  makeDerivatives,
-  readFile,
-  sha256File,
-  storageUsage,
-  writeFile,
-} from './storage'
+import { mediaRepo } from '../repositories/mediaRepo'
+import { deleteFile, sha256File, storageUsage } from './storage'
+import { DERIVED_VERSION, isSupportedImage } from './media/image'
+import { upgradeImageAssets } from './media/imageImport'
+import { mediaForFile } from './media/registry'
+import { runPipeline } from './media/pipeline'
 
-// 仅支持的图片格式（含常见 MIME 别名，修复部分系统把 PNG/JPG 标成 image/x-png、image/jpg 等导致上传失败）
-const IMAGE_MIME = {
-  'image/jpeg': 'image/jpeg',
-  'image/jpg': 'image/jpeg',
-  'image/pjpeg': 'image/jpeg',
-  'image/png': 'image/png',
-  'image/x-png': 'image/png',
-  'image/apng': 'image/png',
-  'image/gif': 'image/gif',
-  'image/webp': 'image/webp',
-  'image/heic': 'image/heic',
-  'image/heif': 'image/heif',
-}
-const IMAGE_EXT = {
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  apng: 'image/png',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  heic: 'image/heic',
-  heif: 'image/heif',
-}
-const GENERIC_TYPES = new Set(['', 'application/octet-stream', 'binary/octet-stream'])
+export { DERIVED_VERSION, isSupportedImage, upgradeImageAssets }
+
 const MIN_FREE_BYTES = 30 * 1024 * 1024
 
-function normalizeType(type) {
-  return String(type || '')
-    .split(';')[0]
-    .trim()
-    .toLowerCase()
-}
-
-function extOfName(file) {
-  const name = file?.name || ''
-  const dot = name.lastIndexOf('.')
-  if (dot < 0) return ''
-  return name.slice(dot + 1).trim().toLowerCase()
-}
-
 /**
- * 仅识别受支持的图片文件：
- * - 文件名为图片扩展名时，允许 MIME 为空、通用二进制（部分文件管理器/Android 内容提供器返回
- *   application/octet-stream）或标准图片 MIME；PNG 兼容 image/x-png、image/apng 等别名
- * - 无扩展名（如 Android content:// 临时文件名）时按图片 MIME 判断
- * - 其余（txt/pdf/视频等非图片扩展名或非图片 MIME）一律拒绝
- */
-export function isSupportedImage(file) {
-  if (!file) return false
-  const type = normalizeType(file.type)
-  const ext = extOfName(file)
-  const mime = IMAGE_MIME[type]
-  if (ext) {
-    if (IMAGE_EXT[ext]) return GENERIC_TYPES.has(type) || !!mime
-    return false
-  }
-  return !!mime
-}
-
-function mimeOf(file) {
-  const type = normalizeType(file.type)
-  return IMAGE_MIME[type] || IMAGE_EXT[extOfName(file)] || 'image/jpeg'
-}
-
-/**
- * 导入前重复检测：前端分块计算每个待导入图片的 SHA-256 内容哈希，
+ * 导入前重复检测：前端分块计算每个待导入文件的内容哈希，
  * 与已完成写入图库的图片记录比对（暂存/失败/未写入完成的文件不参与比对）。
  * 返回与输入文件顺序对齐的 hashes，供后续导入阶段复用，避免重复读取。
  */
@@ -83,7 +18,7 @@ export async function checkImportDuplicates(files, hooks = {}) {
   const { onProgress, shouldStop } = hooks
   const list = Array.from(files || [])
   const existingByHash = new Map()
-  for (const img of await db.allImages()) {
+  for (const img of await mediaRepo.allImages()) {
     if (img?.hash && !existingByHash.has(img.hash)) existingByHash.set(img.hash, img)
   }
   const hashes = new Array(list.length).fill('')
@@ -97,7 +32,7 @@ export async function checkImportDuplicates(files, hooks = {}) {
       cancelled = true
       break
     }
-    if (!isSupportedImage(file)) continue
+    if (!mediaForFile(file)) continue
     const report = (stageProgress) => {
       onProgress?.({
         index: i + 1,
@@ -134,26 +69,12 @@ export async function checkImportDuplicates(files, hooks = {}) {
   return { cancelled, hashes, duplicates }
 }
 
-/**
- * 派生图规格：
- * - small 1200px：即使 9:16 竖图在 3x 屏两列网格（约 636 物理像素宽）下也无需放大
- * - medium 1920px：虚化背景、预加载与兜底展示，高画质编码
- */
-const DERIVATIVE_SPECS = {
-  small: { maxEdge: 1200, quality: 0.9 },
-  medium: { maxEdge: 1920, quality: 0.94 },
-}
-
-/** 派生资源版本：低于该版本的历史图片会在后台按原图重新生成 */
-export const DERIVED_VERSION = 2
-
-const ESTIMATE_RATIO = 1.6 // 原图 + 两档 WebP 派生图的保守体积估算倍率
-
-/** 导入前总占用估算（仅统计支持的图片文件） */
+/** 导入前总占用估算（仅统计当前支持的媒体文件） */
 export function estimateImportBytes(files) {
   let sum = 0
   for (const file of Array.from(files || [])) {
-    if (isSupportedImage(file)) sum += (file.size || 0) * ESTIMATE_RATIO
+    const media = mediaForFile(file)
+    if (media) sum += media.estimateBytes(file)
   }
   return Math.round(sum)
 }
@@ -167,7 +88,7 @@ export async function collectFromDirectory(handle) {
         await walk(entry, path)
       } else {
         const file = await entry.getFile()
-        if (isSupportedImage(file)) out.push({ file, path })
+        if (mediaForFile(file)) out.push({ file, path })
       }
     }
   }
@@ -175,182 +96,75 @@ export async function collectFromDirectory(handle) {
   return out
 }
 
-function extOf(mime) {
-  const map = {
-    'image/jpeg': 'jpg',
-    'image/png': 'png',
-    'image/webp': 'webp',
-    'image/gif': 'gif',
-    'image/heic': 'heic',
-    'image/heif': 'heif',
-  }
-  return map[mime] || 'img'
-}
+// ---------- 通用导入管线步骤 ----------
 
-function pathsOf(hash) {
-  const base = `${hash.slice(0, 2)}/${hash}`
-  return {
-    base,
-    small: `${base}_s.webp`,
-    medium: `${base}_m.webp`,
-  }
-}
-
-/** 查找可复用的同哈希图片资源；确认原图与派生图都仍在 OPFS 才复用 */
-async function findReusableAsset(images) {
-  for (const img of images || []) {
-    if (!img?.fileHandle || !img.thumbSmall || !img.thumbMedium) continue
-    if (!img.width || !img.height) continue
-    try {
-      await Promise.all([
-        readFile(img.fileHandle),
-        readFile(img.thumbSmall),
-        readFile(img.thumbMedium),
-      ])
-      return img
-    } catch {
-      /* 资源缺失时继续尝试其他同哈希记录或走完整导入流程 */
-    }
-  }
-  return null
-}
-
-async function importOne(file, hooks = {}) {
-  const { onStage, shouldStop, knownHash, allowDuplicates } = hooks
+async function hashStep(ctx) {
+  const { knownHash, onStage, shouldStop } = ctx.hooks
   onStage?.('hash', knownHash ? 1 : 0)
   // 分块流式计算哈希，避免大文件整体读入内存；导入前预检已算过时直接复用
-  const hash = knownHash || (await sha256File(file, { onProgress: (p) => onStage?.('hash', p) }))
+  ctx.hash = knownHash || (await sha256File(ctx.file, { onProgress: (p) => onStage?.('hash', p) }))
   if (shouldStop?.()) return { status: 'cancelled', bytesWritten: 0 }
-  const existing = await db.getImagesByHash(hash)
-  const duplicate = existing.length > 0
-  if (duplicate && !allowDuplicates) return { status: 'duplicate', bytesWritten: 0 }
+}
 
-  if (duplicate) {
-    // 同内容哈希的 OPFS 路径一致，复用已写入的原图与派生图，避免重复占用空间
-    const source = await findReusableAsset(existing)
-    if (source) {
-      const captionCandidate = source.captionCandidate ?? ''
-      await db.addImage({
-        hash,
-        mime: source.mime || mimeOf(file),
-        width: source.width,
-        height: source.height,
-        size: file.size ?? source.size ?? 0,
-        originalName: file.name,
-        fileHandle: source.fileHandle,
-        thumbSmall: source.thumbSmall,
-        thumbMedium: source.thumbMedium,
-        derivedVersion: source.derivedVersion || 1,
-        caption: '',
-        captionCandidate,
-        captionSource: source.captionSource ?? '',
-        captionStatus: captionCandidate ? 'candidate' : 'empty',
-        dominantColor: source.dominantColor || '#888888',
-        sourceUrl: '',
-        isFavorite: 0,
-        isDeleted: 0,
-        isDuplicate: 1,
-        duplicateOf: source.duplicateOf || source.id || null,
-        viewCount: 0,
-        lastViewedAt: 0,
-        takenAt: source.takenAt ?? null,
-        importedAt: Date.now(),
-      })
-      onStage?.('done', 1)
-      return { status: 'ok', duplicate: true, bytesWritten: 0 }
+async function duplicateStep(ctx) {
+  ctx.existing = await mediaRepo.getImagesByHash(ctx.hash)
+  ctx.duplicate = ctx.existing.length > 0
+  const { allowDuplicates } = ctx.hooks
+  if (ctx.duplicate && !allowDuplicates) return { status: 'duplicate', bytesWritten: 0 }
+
+  if (ctx.duplicate && ctx.media.import?.reuseDuplicate) {
+    const record = await ctx.media.import.reuseDuplicate({
+      file: ctx.file,
+      hash: ctx.hash,
+      existing: ctx.existing,
+    })
+    if (record) {
+      ctx.record = record
+      ctx.reused = true
     }
   }
+}
 
-  const mime = mimeOf(file)
-  const blob = new Blob([file], { type: mime })
-  onStage?.('derive', 0)
-  // 以原图为唯一来源一次生成派生图，并记录真实像素尺寸（旧版误记了压缩后的尺寸）
-  const derived = await makeDerivatives(blob, DERIVATIVE_SPECS)
-  if (shouldStop?.()) return { status: 'cancelled', bytesWritten: 0 }
+async function assetsStep(ctx) {
+  if (ctx.record) return
+  if (!ctx.media.import?.createAssets) throw new Error(`媒体类型 ${ctx.media.type} 未实现导入策略`)
+  const res = await ctx.media.import.createAssets(ctx)
+  if (res?.cancelled) return { status: 'cancelled', bytesWritten: 0 }
+  ctx.record = res.record
+  ctx.bytesWritten = res.bytesWritten
+}
 
-  const { base, small: smallPath, medium: mediumPath } = pathsOf(hash)
-  const originalPath = `${base}.${extOf(mime)}`
-  const written = []
+async function persistStep(ctx) {
+  await mediaRepo.addImage(ctx.record)
+  ctx.hooks.onStage?.('done', 1)
+  return { status: 'ok', duplicate: ctx.duplicate, bytesWritten: ctx.reused ? 0 : ctx.bytesWritten }
+}
 
+async function importOne(file, media, hooks) {
+  const ctx = {
+    file,
+    media,
+    hooks,
+    hash: '',
+    existing: [],
+    duplicate: false,
+    record: null,
+    written: [],
+    bytesWritten: 0,
+    reused: false,
+  }
   try {
-    onStage?.('write', 0)
-    await writeFile(originalPath, blob)
-    written.push(originalPath)
-    onStage?.('write', 0.35)
-    await writeFile(smallPath, derived.small.blob)
-    written.push(smallPath)
-    onStage?.('write', 0.65)
-    await writeFile(mediumPath, derived.medium.blob)
-    written.push(mediumPath)
-    onStage?.('meta', 0.9)
-
-    const candidate = await generateCaption(blob, file.name)
-    const color = await dominantColor(derived.small.blob)
-
-    await db.addImage({
-      hash,
-      mime,
-      width: derived.width,
-      height: derived.height,
-      size: file.size,
-      originalName: file.name,
-      fileHandle: originalPath,
-      thumbSmall: smallPath,
-      thumbMedium: mediumPath,
-      derivedVersion: DERIVED_VERSION,
-      caption: '',
-      captionCandidate: candidate?.text ?? '',
-      captionSource: candidate?.source ?? '',
-      captionStatus: candidate ? 'candidate' : 'empty',
-      dominantColor: color,
-      sourceUrl: '',
-      isFavorite: 0,
-      isDeleted: 0,
-      isDuplicate: duplicate ? 1 : 0,
-      duplicateOf: duplicate ? existing[0]?.duplicateOf || existing[0]?.id || null : null,
-      viewCount: 0,
-      lastViewedAt: 0,
-      takenAt: await readTakenAt(blob),
-      importedAt: Date.now(),
-    })
-    onStage?.('done', 1)
-    return {
-      status: 'ok',
-      duplicate,
-      bytesWritten: blob.size + derived.small.blob.size + derived.medium.blob.size,
-    }
+    return await runPipeline([hashStep, duplicateStep, assetsStep, persistStep], ctx)
   } catch (err) {
     // 写库失败或中途异常时回收已写入的派生文件，避免留下孤儿文件；
     // 若已有同 hash 记录或并发导入写入，则保留共用文件，避免误删其他记录的数据
-    const refs = await db.getImagesByHash(hash).catch(() => [])
-    if (!refs.length) {
-      for (const path of written) await deleteFile(path)
+    if (ctx.written.length) {
+      const refs = await mediaRepo.getImagesByHash(ctx.hash).catch(() => [])
+      if (!refs.length) {
+        for (const path of ctx.written) await deleteFile(path)
+      }
     }
     throw err
-  }
-}
-
-/**
- * 旧版导入的图片：派生图经过多代有损压缩（先压到 1600 再压到 320/1080），
- * 且元数据记录的是压缩后的尺寸，导致展示发虚、网格缩略图模糊。
- * 这里按 OPFS 中的原图重新生成高画质派生图并修正真实尺寸。
- */
-export async function upgradeImageAssets(image) {
-  if (!image?.fileHandle) return null
-  const original = await readFile(image.fileHandle)
-  const derived = await makeDerivatives(original, DERIVATIVE_SPECS)
-  const fallback = image.hash ? pathsOf(image.hash) : null
-  const smallPath = image.thumbSmall || fallback?.small
-  const mediumPath = image.thumbMedium || fallback?.medium
-  if (!smallPath || !mediumPath) return null
-  await writeFile(smallPath, derived.small.blob)
-  await writeFile(mediumPath, derived.medium.blob)
-  return {
-    width: derived.width,
-    height: derived.height,
-    thumbSmall: smallPath,
-    thumbMedium: mediumPath,
-    derivedVersion: DERIVED_VERSION,
   }
 }
 
@@ -396,7 +210,8 @@ export async function importFiles(files, hooks = {}) {
       })
     }
     report('hash', 0)
-    if (!isSupportedImage(file)) {
+    const media = mediaForFile(file)
+    if (!media) {
       result.failed++
       result.errors.push(`${file.name}: 不支持的格式`)
       continue
@@ -407,7 +222,7 @@ export async function importFiles(files, hooks = {}) {
       continue
     }
     try {
-      const res = await importOne(file, {
+      const res = await importOne(file, media, {
         onStage: report,
         shouldStop,
         knownHash: Array.isArray(hashes) ? hashes[i] : '',

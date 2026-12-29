@@ -24,19 +24,27 @@ const mocks = vi.hoisted(() => ({
   settings: [],
 }))
 
-vi.mock('@/services/db', () => ({
-  db: {
-    allImages: vi.fn(async () => mocks.images),
-    allEvents: vi.fn(async () => mocks.events),
+vi.mock('@/repositories/mediaRepo', () => ({
+  mediaRepo: { allImages: vi.fn(async () => mocks.images) },
+}))
+
+vi.mock('@/repositories/eventRepo', () => ({
+  eventRepo: { allEvents: vi.fn(async () => mocks.events) },
+}))
+
+vi.mock('@/repositories/tagRepo', () => ({
+  tagRepo: {
     allTags: vi.fn(async () => []),
+    allImageTags: vi.fn(async () => mocks.imageTags),
   },
-  getDB: vi.fn(async () => ({
-    getAll: async (store) => {
-      if (store === 'imageTags') return mocks.imageTags
-      if (store === 'settings') return mocks.settings
-      return []
-    },
-  })),
+}))
+
+vi.mock('@/repositories/settingRepo', () => ({
+  settingRepo: {
+    getAllSettings: vi.fn(async () => mocks.settings),
+    setSetting: vi.fn(async () => undefined),
+    deleteSetting: vi.fn(async () => undefined),
+  },
 }))
 
 beforeEach(() => {

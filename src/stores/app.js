@@ -17,6 +17,8 @@ import {
   updateIndex,
 } from '@/services/search'
 import { deleteFile, pruneOrphanFiles, requestPersistentStorage, storagePersisted } from '@/services/storage'
+import { assetPathsOf, mediaOf } from '@/services/media/registry'
+import { tagRepo } from '@/repositories/tagRepo'
 
 const FEED_MODE_KEY = 'flux.feed.mode'
 const FEED_REFRESH_EVERY = 12 // 个性模式每看若干张后，用最新反馈重排未看余量
@@ -32,10 +34,6 @@ function readFeedMode() {
 
 function createRoundMetrics() {
   return { viewed: 0, valid: 0, skipped: 0, dwellSum: 0, dwellCount: 0, sameTagPairs: 0, pairs: 0 }
-}
-
-function imagePaths(img) {
-  return [img?.fileHandle, img?.thumbSmall, img?.thumbMedium, img?.posterPath].filter(Boolean)
 }
 
 export const useAppStore = defineStore('app', () => {
@@ -95,6 +93,19 @@ export const useAppStore = defineStore('app', () => {
 
   async function loadTags() {
     tags.value = await db.allTags()
+  }
+
+  /** 标签使用次数（视图经 store 获取，避免直连 IndexedDB） */
+  async function getTagCounts() {
+    return tagRepo.countTagUsage()
+  }
+
+  /** 备份恢复后的统一重载入口：刷新内存列表、重建索引、重置刷图队列 */
+  async function reloadAfterRestore() {
+    await Promise.all([loadImages(), loadTags()])
+    await rebuildIndex()
+    await resetFeed()
+    upgradeLegacyAssets()
   }
 
   async function importPicked(files, hooks = {}) {
@@ -229,7 +240,7 @@ export const useAppStore = defineStore('app', () => {
       const all = await db.allImages()
       const referenced = new Set()
       for (const img of all) {
-        for (const path of imagePaths(img)) referenced.add(path)
+        for (const path of assetPathsOf(img)) referenced.add(path)
       }
       await pruneOrphanFiles(referenced, { minAgeMs: 24 * 3600 * 1000, now })
       await db.setSetting('maintenance.lastRunAt', now)
@@ -252,9 +263,9 @@ export const useAppStore = defineStore('app', () => {
     const remaining = await db.allImages()
     const referenced = new Set()
     for (const row of remaining) {
-      for (const path of imagePaths(row)) referenced.add(path)
+      for (const path of assetPathsOf(row)) referenced.add(path)
     }
-    for (const path of imagePaths(img)) {
+    for (const path of assetPathsOf(img)) {
       if (!referenced.has(path)) await deleteFile(path)
     }
     await updateIndex({ ...img, isDeleted: 1 })
@@ -305,7 +316,10 @@ export const useAppStore = defineStore('app', () => {
     if (upgradePromise) return upgradePromise
     upgradePromise = (async () => {
       const pending = images.value.filter(
-        (img) => (img.derivedVersion || 1) < DERIVED_VERSION && img.fileHandle,
+        (img) =>
+          mediaOf(img).type === 'image' &&
+          (img.derivedVersion || 1) < DERIVED_VERSION &&
+          img.fileHandle,
       )
       for (const img of pending) {
         while (loading.value) await sleep(300)
@@ -550,7 +564,7 @@ export const useAppStore = defineStore('app', () => {
 
   return {
     images, trash, tags, feed, feedMode, bag, loading, initialized, pendingFeed, pendingSearch, persistState, roundMetrics,
-    initialize, loadImages, loadTrash, loadTags, importPicked, confirmCaption,
+    initialize, loadImages, loadTrash, loadTags, getTagCounts, reloadAfterRestore, importPicked, confirmCaption,
     toggleFavorite, setFavoriteMany, applyTagMany, softDelete, softDeleteMany,
     restoreImage, purgeImage, ensurePersistentStorage, refreshPersistState, upgradeLegacyAssets,
     createTag, updateTag, deleteTag, mergeTags, updateSource,

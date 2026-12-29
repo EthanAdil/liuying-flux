@@ -1,5 +1,7 @@
 import MiniSearch from 'minisearch'
-import { db, getDB } from './db'
+import { mediaRepo } from '../repositories/mediaRepo'
+import { tagRepo } from '../repositories/tagRepo'
+import { searchIndexRepo } from '../repositories/searchIndexRepo'
 
 /** 中文 bigram 分词：兼顾单字、相邻两字与整词命中 */
 export function tokenize(input) {
@@ -60,24 +62,34 @@ function docOf(img) {
 }
 
 function fingerprint() {
-  const ids = []
-  for (const img of mirror.values()) if (!img.isDeleted) ids.push(img.id)
-  ids.sort((a, b) => a - b)
+  // 指纹覆盖所有进入索引的字段（配文、文件名、删除状态、标签名与图片-标签关联），
+  // 避免持久化防抖窗口内数据库已变化、重启后仍复用陈旧索引。
+  const docs = []
+  for (const img of mirror.values()) {
+    if (img.isDeleted) continue
+    docs.push(`${img.id}\u0001${img.caption || ''}\u0001${img.originalName || ''}`)
+  }
+  docs.sort()
   const tags = [...tagNames.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([id, name]) => `${id}:${name}`)
-  return `${ids.join(',')}|${tags.join(',')}`
+  const relations = []
+  for (const [imageId, set] of imageTagIds) {
+    if (mirror.get(imageId)?.isDeleted) continue
+    relations.push(`${imageId}:${[...set].sort((a, b) => a - b).join(',')}`)
+  }
+  relations.sort()
+  return `${docs.join('|')}\u0002${tags.join(',')}\u0002${relations.join('|')}`
 }
 
 async function loadMirror() {
   if (loaded) return
   if (loadPromise) return loadPromise
   loadPromise = (async () => {
-    const database = await getDB()
     const [images, tags, rels] = await Promise.all([
-      db.allImages(),
-      database.getAll('tags'),
-      database.getAll('imageTags'),
+      mediaRepo.allImages(),
+      tagRepo.allTags(),
+      tagRepo.allImageTags(),
     ])
     mirror = new Map(images.map((img) => [img.id, img]))
     tagNames = new Map(tags.map((t) => [t.id, t.name]))
@@ -96,9 +108,7 @@ async function loadMirror() {
 async function persistIndex() {
   if (!index) return
   try {
-    const database = await getDB()
-    if (!database.objectStoreNames.contains('searchIndex')) return
-    await database.put('searchIndex', {
+    await searchIndexRepo.putIndex({
       id: PERSIST_ID,
       version: INDEX_VERSION,
       fingerprint: fingerprint(),
@@ -165,21 +175,18 @@ async function ensureReady() {
   await loadMirror()
   if (index) return
   try {
-    const database = await getDB()
-    if (database.objectStoreNames.contains('searchIndex')) {
-      const row = await database.get('searchIndex', PERSIST_ID)
-      if (row && row.version === INDEX_VERSION && row.fingerprint === fingerprint()) {
-        index = MiniSearch.loadJSON(row.json, SEARCH_OPTIONS)
-        indexedIds = new Set()
-        indexedDocs = new Map()
-        for (const img of mirror.values()) {
-          if (img.isDeleted) continue
-          const doc = docOf(img)
-          indexedIds.add(img.id)
-          indexedDocs.set(img.id, doc)
-        }
-        return
+    const row = await searchIndexRepo.getIndex(PERSIST_ID)
+    if (row && row.version === INDEX_VERSION && row.fingerprint === fingerprint()) {
+      index = MiniSearch.loadJSON(row.json, SEARCH_OPTIONS)
+      indexedIds = new Set()
+      indexedDocs = new Map()
+      for (const img of mirror.values()) {
+        if (img.isDeleted) continue
+        const doc = docOf(img)
+        indexedIds.add(img.id)
+        indexedDocs.set(img.id, doc)
       }
+      return
     }
   } catch {
     /* 持久化索引损坏或不可读时回退重建 */

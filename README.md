@@ -101,7 +101,9 @@ src/
   views/        # 刷图 / 检索 / 资源 / 标签 / 发现 / 设置
   components/   # 配文浮层 / 图片详情 / 缩放舞台 / 喜欢动效 / 更新横幅 / 图标
   composables/  # useImageUrl / useImageZoom / useTapGesture / useVerticalSwipe / useDialogFocus / useFeedPreload / useProgressiveList / useToast / useCriticalTask
-  services/     # db / storage / importer / captioner / search / recommender / insights / backup / version
+  services/     # db（兼容外观）/ storage / importer / captioner / search / recommender / insights / backup / version
+  services/media/ # 媒体类型注册表（image 描述符 + 通用导入管线）
+  repositories/ # idb 连接迁移、媒体/标签/事件/设置/检索索引/备份仓储
   stores/       # Pinia 全局状态（app / update）
   router/       # hash 路由
 tests/          # Vitest 单元测试（recommender / db / backup / search / insights / storage / preload / progressive / store 等）

@@ -6,9 +6,7 @@ import { useToast } from '@/composables/useToast'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 import { storageUsage } from '@/services/storage'
 import { downloadBackup, restoreBackup } from '@/services/backup'
-import { db, getDB } from '@/services/db'
-import { rebuildIndex } from '@/services/search'
-import { computeBrowseInsights } from '@/services/insights'
+import { computeBrowseInsights, computeLibraryStats } from '@/services/insights'
 import {
   DEFAULTS,
   getRecSettings,
@@ -146,31 +144,10 @@ async function loadInsights() {
 
 async function refresh() {
   usage.value = await storageUsage()
-  const database = await getDB()
-  const [eventCount, tags, imageTags] = await Promise.all([
-    db.countEvents(),
-    db.allTags(),
-    database.getAll('imageTags'),
-  ])
-  const tagMap = new Map(tags.map((t) => [t.id, t]))
-  const countMap = new Map()
-  for (const rel of imageTags) {
-    if (tagMap.has(rel.tagId)) countMap.set(rel.tagId, (countMap.get(rel.tagId) || 0) + 1)
-  }
-  const dist = [...countMap.entries()]
-    .map(([id, count]) => ({ ...tagMap.get(id), count }))
-    .sort((a, b) => b.count - a.count)
-  tagDist.value = dist.slice(0, 8)
-  stats.value = {
-    images: store.images.length,
-    tags: tags.length,
-    events: eventCount,
-    candidates: store.images.filter((i) => i.captionStatus === 'candidate').length,
-    views: store.images.reduce((sum, img) => sum + (img.viewCount || 0), 0),
-    favorites: store.images.filter((img) => img.isFavorite).length,
-    usedTags: dist.length,
-  }
-  rec.value = await getRecSettings()
+  const [overview, recSettings] = await Promise.all([computeLibraryStats(), getRecSettings()])
+  stats.value = overview.stats
+  tagDist.value = overview.tagDist
+  rec.value = recSettings
   await store.refreshPersistState()
   loadInsights()
 }
@@ -271,12 +248,8 @@ async function confirmRestore() {
         backupProgress.value = phaseText(p)
       },
     })
-    await store.loadImages()
-    await store.loadTags()
-    await rebuildIndex()
-    await store.resetFeed()
-    // 备份可能来自旧版派生资源，恢复后后台按原图升级缩略图
-    store.upgradeLegacyAssets()
+    // 恢复后的统一重载：刷新列表、重建索引、重置刷队并后台升级旧派生图
+    await store.reloadAfterRestore()
     await refresh()
     const tip = r.metadataOnly ? '（仅元数据，不含图片文件）' : ''
     show(`已恢复 ${r.images} 张图片${tip}`)
