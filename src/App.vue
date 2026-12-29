@@ -56,7 +56,7 @@ onBeforeUnmount(() => updateStore.dispose())
         exact-active-class="active"
         :aria-label="t.label"
       >
-        <AppIcon :name="t.icon" :size="19" :stroke="1.7" />
+        <AppIcon :name="t.icon" :size="18" :stroke="1.7" />
         <span>{{ t.label }}</span>
       </RouterLink>
     </nav>

@@ -4,13 +4,13 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { useCriticalTask } from '@/composables/useCriticalTask'
-import { usePageBack } from '@/composables/usePageBack'
+import { useSideMenu } from '@/composables/useSideMenu'
 import AppIcon from '@/components/AppIcon.vue'
 
 const store = useAppStore()
 const { show } = useToast()
 const router = useRouter()
-const goBack = usePageBack('/')
+const { open: menuOpen, openMenu } = useSideMenu()
 
 const newName = ref('')
 const newCategory = ref('')
@@ -140,7 +140,13 @@ onMounted(refresh)
   <div class="page">
     <div class="page-head sub-head">
       <div class="head-left">
-        <button class="back-btn" type="button" aria-label="返回" @click="goBack">
+        <button
+          class="back-btn"
+          type="button"
+          aria-label="打开二级菜单"
+          :aria-expanded="menuOpen"
+          @click="openMenu"
+        >
           <AppIcon name="arrowLeft" :size="18" />
         </button>
         <div>

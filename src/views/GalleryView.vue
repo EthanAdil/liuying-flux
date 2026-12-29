@@ -257,10 +257,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   <div class="gallery" :class="{ 'full-mode': view === 'full' }">
     <!-- 顶部工具条：悬浮在图片/瀑布流之上，不占用独立布局高度 -->
     <div class="toolbar" :class="{ hidden: view === 'full' && !chromeVisible }">
+      <button class="icon-btn menu-btn" type="button" title="菜单" aria-label="打开菜单" @click="openMenu">
+        <AppIcon name="menu" :size="19" />
+      </button>
       <div class="tools">
-        <button class="icon-btn menu-btn" type="button" title="菜单" aria-label="打开菜单" @click="openMenu">
-          <AppIcon name="menu" :size="19" />
-        </button>
         <span class="count">{{ filtered.length }} 张</span>
         <div class="seg">
           <button :class="{ on: view === 'grid' }" @click="setView('grid')">
@@ -496,7 +496,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   z-index: 10;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 8px;
   padding: calc(8px + var(--safe-top)) 10px 8px;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.74) 0%, rgba(0, 0, 0, 0.36) 58%, rgba(0, 0, 0, 0) 100%);

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useAppStore } from '@/stores/app'
-import { usePageBack } from '@/composables/usePageBack'
+import { useSideMenu } from '@/composables/useSideMenu'
 import { useUpdateStatus } from '@/composables/useUpdateStatus'
 import { storageUsage } from '@/services/storage'
 import { DEFAULTS, getRecSettings } from '@/services/recommender'
@@ -10,7 +10,7 @@ import { BUILD_SHORT } from '@/services/version'
 import AppIcon from '@/components/AppIcon.vue'
 
 const store = useAppStore()
-const goBack = usePageBack('/')
+const { open: menuOpen, openMenu } = useSideMenu()
 const { updateStore, updateBadge } = useUpdateStatus()
 
 const usage = ref({ usage: 0, quota: 0 })
@@ -76,7 +76,13 @@ onMounted(refresh)
   <div class="page">
     <div class="page-head sub-head">
       <div class="head-left">
-        <button class="back-btn" type="button" aria-label="返回" @click="goBack">
+        <button
+          class="back-btn"
+          type="button"
+          aria-label="打开二级菜单"
+          :aria-expanded="menuOpen"
+          @click="openMenu"
+        >
           <AppIcon name="arrowLeft" :size="18" />
         </button>
         <div>

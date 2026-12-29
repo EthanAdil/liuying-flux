@@ -42,6 +42,7 @@ const paths = {
   filter: '<path d="M4 6h16"/><path d="M7.5 12h9"/><path d="M10.5 18h3"/>',
   merge: '<path d="M7 5v5a4 4 0 0 0 4 4h6"/><path d="m14 11 3 3-3 3"/><path d="M7 19v-5"/>',
   menu: '<path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h10"/>',
+  home: '<path d="M4.2 10.6 12 4.2l7.8 6.4"/><path d="M6 9.4V19a1.4 1.4 0 0 0 1.4 1.4h9.2A1.4 1.4 0 0 0 18 19V9.4"/><path d="M10 20.4v-5.2h4v5.2"/>',
   chevronRight: '<path d="m9 5.5 6.5 6.5L9 18.5"/>',
   shield: '<path d="M12 3.2 19 6v5.4c0 4.4-2.9 7.8-7 9.4-4.1-1.6-7-5-7-9.4V6z"/><path d="m8.8 12.1 2.2 2.2 4.2-4.3"/>',
   spinner: '<path d="M12 3.2a8.8 8.8 0 1 0 8.8 8.8" />',

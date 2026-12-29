@@ -7,7 +7,7 @@ import { useImageUrl } from '@/composables/useImageUrl'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useInfiniteSentinel, useProgressiveList } from '@/composables/useProgressiveList'
 import { useCriticalTask } from '@/composables/useCriticalTask'
-import { usePageBack } from '@/composables/usePageBack'
+import { useSideMenu } from '@/composables/useSideMenu'
 import { checkImportDuplicates, collectFromDirectory } from '@/services/importer'
 import { mediaForFile, mediaOf } from '@/services/media/registry'
 import ImageTile from '@/components/ImageTile.vue'
@@ -18,7 +18,7 @@ import LikeHeart from '@/components/LikeHeart.vue'
 const store = useAppStore()
 const { show } = useToast()
 const router = useRouter()
-const goBack = usePageBack('/')
+const { open: menuOpen, openMenu } = useSideMenu()
 
 // 能力检测：移动端 webkitdirectory 不可用（Android Chrome 选目录会退化为单文件甚至崩溃，
 // iOS 无效），showDirectoryPicker 在移动端也抛 NotSupportedError。
@@ -864,7 +864,13 @@ onBeforeUnmount(() => {
   >
     <div class="page-head sub-head">
       <div class="head-left">
-        <button class="back-btn" type="button" aria-label="返回" @click="goBack">
+        <button
+          class="back-btn"
+          type="button"
+          aria-label="打开二级菜单"
+          :aria-expanded="menuOpen"
+          @click="openMenu"
+        >
           <AppIcon name="arrowLeft" :size="18" />
         </button>
         <div class="head-title">

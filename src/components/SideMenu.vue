@@ -39,6 +39,11 @@ function go(to) {
   if (route.path !== to) router.push(to)
 }
 
+function goHome() {
+  emit('close')
+  if (route.path !== '/') router.push('/')
+}
+
 let touchStartX = 0
 function onTouchStart(e) {
   touchStartX = e.touches?.[0]?.clientX ?? 0
@@ -95,9 +100,15 @@ function onTouchEnd(e) {
           </button>
         </nav>
 
-        <div class="menu-foot">
-          v{{ updateStore.version }} · {{ BUILD_SHORT }}<br />
-          纯前端 · 零后端 · 数据只保存在本机
+        <div class="menu-bottom">
+          <button class="menu-home" type="button" @click="goHome">
+            <AppIcon name="home" :size="17" />
+            返回主页
+          </button>
+          <div class="menu-foot">
+            v{{ updateStore.version }} · {{ BUILD_SHORT }}<br />
+            纯前端 · 零后端 · 数据只保存在本机
+          </div>
         </div>
       </aside>
     </div>
@@ -201,9 +212,28 @@ function onTouchEnd(e) {
 .menu-txt span { display: block; margin-top: 2px; font-size: 11px; color: var(--text-3); }
 .menu-chev { flex: none; color: var(--text-3); }
 
+.menu-bottom { margin-top: auto; }
+.menu-home {
+  width: 100%;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 12px;
+  border-radius: 13px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background 0.15s ease, transform 0.14s ease;
+}
+.menu-home:active { background: var(--surface-3); transform: scale(0.985); }
+.menu-home .app-icon { color: var(--text-2); }
 .menu-foot {
-  margin-top: auto;
-  padding: 12px 4px 0;
+  margin-top: 10px;
+  padding: 10px 4px 0;
   border-top: 1px solid var(--line);
   font-size: 10.5px;
   line-height: 1.7;
