@@ -1,9 +1,12 @@
 import { getDB } from './idb'
+import { emitEventsChanged } from '@/services/events/publish'
 
 /** 行为事件仓储：events 读写、浏览计数复合事务与过期清理 */
 export const eventRepo = {
   async addEvent(event) {
-    await (await getDB()).add('events', event)
+    const id = await (await getDB()).add('events', event)
+    emitEventsChanged({ action: 'add', type: event?.type || '' })
+    return id
   },
   /** 写浏览事件并同步 viewCount/lastViewedAt，避免多次事务往返与状态不一致 */
   async recordViewEvent(event) {
@@ -17,6 +20,7 @@ export const eventRepo = {
       await tx.objectStore('images').put(img)
     }
     await tx.done
+    emitEventsChanged({ action: 'view', type: event?.type || '' })
     return eventId
   },
   async allEvents() {

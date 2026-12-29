@@ -1,43 +1,18 @@
 import { eventRepo } from '../repositories/eventRepo'
-import { mediaRepo } from '../repositories/mediaRepo'
 import { settingRepo } from '../repositories/settingRepo'
 import { tagRepo } from '../repositories/tagRepo'
+import { subscribeDomainEvent } from './events/domainEvents'
+import { listAllMedia } from './media/catalog'
+import { BOUNDS, DEFAULTS } from './recommendation/paramRegistry'
 
-// 推荐默认参数（可用 settings 表里 rec.<key> 覆盖，设置页可调）
-export const DEFAULTS = {
-  epsilon: 0.2, // ε-greedy 探索率
-  cooldownWindow: 20, // 近期浏览惩罚的viewCount归一化窗口
-  maxConsecutiveTag: 3, // 连续同标签上限
-  topK: 8, // Softmax 候选池大小
-  temperature: 0.5, // Softmax 温度
-  halfLifeDays: 7, // 画像时间衰减半衰期
-  wAffinity: 1, // 标签亲和度权重
-  wContent: 0.6, // 与近期喜欢的内容相似度权重
-  wColor: 0.35, // 主色相似权重（含弱/无标签图片）
-  wCaption: 0.25, // 配文相似权重
-  wFreshness: 0.4, // 新图加权
-  wRecent: 0.8, // 近期浏览惩罚权重
-  recentBase: 0.25, // 24 小时内刚看过的图片至少保留的基础惩罚强度
-  maxConsecutiveTone: 4, // 连续相同明暗色调上限
-}
-
-// rec.* 覆盖值的安全区间，防止异常配置导致采样退化或卡死
-export const BOUNDS = {
-  epsilon: [0, 1],
-  cooldownWindow: [1, 1000],
-  maxConsecutiveTag: [1, 20],
-  topK: [1, 100],
-  temperature: [0.05, 5],
-  halfLifeDays: [0.1, 3650],
-  wAffinity: [0, 10],
-  wContent: [0, 10],
-  wColor: [0, 10],
-  wCaption: [0, 10],
-  wFreshness: [0, 10],
-  wRecent: [0, 10],
-  recentBase: [0, 1],
-  maxConsecutiveTone: [2, 20],
-}
+// 参数元数据注册表统一生成 DEFAULTS / BOUNDS；同时向设置页与测试重导出
+export { DEFAULTS, BOUNDS } from './recommendation/paramRegistry'
+export {
+  PARAM_DEFS,
+  PARAM_BY_KEY,
+  PARAM_UI_GROUPS,
+  formatParamValue,
+} from './recommendation/paramRegistry'
 
 export function clampSettings(raw = {}) {
   const out = { ...DEFAULTS }
@@ -134,6 +109,11 @@ export function invalidateSettingsCache() {
   settingsCache = null
   settingsCacheAt = 0
 }
+
+// 设置缓存订阅领域事件：本标签页或跨标签页修改推荐参数后自动失效
+subscribeDomainEvent('settings:changed', () => {
+  invalidateSettingsCache()
+})
 
 async function loadSettings(force = false) {
   const now = Date.now()
@@ -234,20 +214,123 @@ function bestColorSimilarity(hex, likedColors) {
   return best
 }
 
-// 由事件 + 收藏构建标签偏好画像：停留越久越正、skip 为负、like/favorite 强正，随时间衰减
-export function buildProfile(events, images, tagsByImage, now, halfLifeDays) {
+// ---------- 推荐特征注册表（特征注册化）：统一驱动打分、解释与扩展 ----------
+// 每个特征声明 { key, label, weightKey, sign, compute, explain }；
+// scoreImage 按注册表加权求和，新增特征只需登记一次。
+export const SCORE_FEATURES = [
+  {
+    key: 'affinity',
+    label: '标签亲和度',
+    weightKey: 'wAffinity',
+    sign: 1,
+    compute: ({ ctx, tags, norm }) => {
+      let affinity = 0
+      for (const t of tags) affinity += ctx.profile.get(t) || 0
+      return affinity / norm
+    },
+    explain: (value) => (value > 0.15 ? '常看标签匹配' : ''),
+  },
+  {
+    key: 'content',
+    label: '近期喜欢标签相似',
+    weightKey: 'wContent',
+    sign: 1,
+    compute: ({ ctx, tags, norm }) => {
+      let content = 0
+      for (const t of tags) content += ctx.likedTags.get(t) || 0
+      return content / norm
+    },
+    explain: (value) => (value > 0 ? '与近期喜欢标签相似' : ''),
+  },
+  {
+    key: 'color',
+    label: '主色相似',
+    weightKey: 'wColor',
+    sign: 1,
+    compute: ({ img, ctx }) =>
+      ctx.likedColors?.length ? bestColorSimilarity(img.dominantColor, ctx.likedColors) : 0,
+    explain: (value) => (value >= 0.85 ? '色调接近近期喜欢的图片' : ''),
+  },
+  {
+    key: 'caption',
+    label: '配文相似',
+    weightKey: 'wCaption',
+    sign: 1,
+    compute: ({ img, ctx }) =>
+      ctx.likedTokens?.size ? captionSimilarity(img.caption, ctx.likedTokens) : 0,
+    explain: (value) => (value >= 0.4 ? '配文与近期喜欢的图片相似' : ''),
+  },
+  {
+    key: 'freshness',
+    label: '新导入加权',
+    weightKey: 'wFreshness',
+    sign: 1,
+    compute: ({ img, now }) => {
+      const ageDays = Math.max(0, (now - (img.importedAt || now)) / 86400000)
+      return Math.max(0, 1 - ageDays / 30)
+    },
+    explain: (value) => (value >= 0.7 ? '新导入内容，优先展示' : ''),
+  },
+  {
+    key: 'recent',
+    label: '近期浏览降权',
+    weightKey: 'wRecent',
+    sign: -1,
+    compute: ({ img, cfg, now }) => {
+      if (!img.lastViewedAt) return 0
+      const hours = Math.max(0, (now - img.lastViewedAt) / 3600000)
+      const base = cfg.recentBase ?? DEFAULTS.recentBase
+      const freq = Math.min(1, Math.max(base, (img.viewCount || 0) / Math.max(1, cfg.cooldownWindow)))
+      return Math.max(0, 1 - hours / 24) * freq
+    },
+    explain: () => '',
+  },
+  {
+    key: 'videoEngagement',
+    label: '视频完播偏好',
+    weightKey: 'wVideoEngagement',
+    sign: 1,
+    compute: ({ img, ctx }) =>
+      img.mediaType === 'video' && ctx.videoEngagement != null ? ctx.videoEngagement - 0.5 : 0,
+    explain: (value) => (value > 0 ? '近期视频完播表现好' : ''),
+  },
+]
+
+function clamp01(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0
+}
+
+// 由事件 + 收藏构建标签偏好画像：停留越久越正、skip 为负、like/favorite 强正，随时间衰减。
+// 视频事件（mediaType='video'）额外按播放进度/完播加成，开头快速划走额外降权；图片事件口径保持不变。
+export function buildProfile(events, images, tagsByImage, now, halfLifeDays, videoCfg = {}) {
   const affinity = new Map()
   const add = (tagId, v) => affinity.set(tagId, (affinity.get(tagId) || 0) + v)
   const halfLifeMs = Math.max(1, halfLifeDays) * 86400000
+  const wVideoComplete = Number.isFinite(videoCfg.wVideoComplete)
+    ? videoCfg.wVideoComplete
+    : DEFAULTS.wVideoComplete
+  const wVideoQuickSkip = Number.isFinite(videoCfg.wVideoQuickSkip)
+    ? videoCfg.wVideoQuickSkip
+    : DEFAULTS.wVideoQuickSkip
 
   for (const ev of events) {
+    const isVideo = ev.mediaType === 'video'
     let w
     if (ev.type === 'view') {
       const dwell = ev.dwellMs || 0
       w = dwell >= 5000 ? 1.5 : dwell >= 2000 ? 1 : 0.4
       if (ev.zoomed) w *= 1.25 // 放大细看视为更强正向信号
+      if (isVideo) {
+        const progress = clamp01(ev.progress ?? (ev.completed ? 1 : 0))
+        const complete = !!ev.completed || progress >= 0.9
+        w *= 1 + wVideoComplete * (complete ? 1 : progress * 0.5)
+      }
     } else if (ev.type === 'skip') {
       w = -0.6
+      if (isVideo && !ev.completed && clamp01(ev.progress ?? 0) < 0.1) {
+        w -= wVideoQuickSkip
+      }
     } else if (ev.type === 'like' || ev.type === 'favorite') {
       w = 2
     } else if (ev.type === 'revisit') {
@@ -274,6 +357,29 @@ export function buildProfile(events, images, tagsByImage, now, halfLifeDays) {
     for (const t of tags) add(t, 1.5 / tags.length)
   }
   return affinity
+}
+
+/**
+ * 近期视频播放完成度（0~1，按半衰期衰减）：完播计 1，部分播放按进度计；无视频事件返回 null。
+ * 用于视频偏好项：完播表现好时提高视频候选分，频繁快划时降低。
+ */
+export function computeVideoEngagement(events, now = Date.now(), halfLifeDays = 7) {
+  const halfLifeMs = Math.max(1, halfLifeDays) * 86400000
+  let weighted = 0
+  let weightSum = 0
+  for (const ev of events || []) {
+    if (ev.mediaType !== 'video') continue
+    if (ev.type !== 'view' && ev.type !== 'skip') continue
+    const progress = clamp01(
+      ev.progress ?? (ev.completed ? 1 : ev.type === 'view' ? 0.5 : 0),
+    )
+    const value = ev.completed || progress >= 0.9 ? 1 : progress
+    const age = Math.max(0, now - (ev.createdAt || now))
+    const decay = Math.pow(0.5, age / halfLifeMs)
+    weighted += value * decay
+    weightSum += decay
+  }
+  return weightSum > 0 ? weighted / weightSum : null
 }
 
 function getRecentLikedIds(events, images, limit = 12) {
@@ -323,42 +429,35 @@ export function buildLikedContent(events, images, limit = 12) {
 export function scoreImage(img, ctx, cfg, now) {
   const tags = ctx.tagsByImage.get(img.id) || []
   const norm = tags.length ? Math.sqrt(tags.length) : 1
-
-  let affinity = 0
-  for (const t of tags) affinity += ctx.profile.get(t) || 0
-  affinity = affinity / norm
-
-  let content = 0
-  for (const t of tags) content += ctx.likedTags.get(t) || 0
-  content = content / norm
-
-  const colorSim = ctx.likedColors?.length
-    ? bestColorSimilarity(img.dominantColor, ctx.likedColors)
-    : 0
-  const captionSim = ctx.likedTokens?.size ? captionSimilarity(img.caption, ctx.likedTokens) : 0
-
-  const ageDays = Math.max(0, (now - (img.importedAt || now)) / 86400000)
-  const freshness = Math.max(0, 1 - ageDays / 30)
-
-  let recent = 0
-  if (img.lastViewedAt) {
-    const hours = Math.max(0, (now - img.lastViewedAt) / 3600000)
-    const base = cfg.recentBase ?? DEFAULTS.recentBase
-    const freq = Math.min(
-      1,
-      Math.max(base, (img.viewCount || 0) / Math.max(1, cfg.cooldownWindow)),
-    )
-    recent = Math.max(0, 1 - hours / 24) * freq
+  const featureCtx = { img, ctx, cfg, now, tags, norm }
+  let score = 0
+  for (const feature of SCORE_FEATURES) {
+    const weight = cfg[feature.weightKey] ?? DEFAULTS[feature.weightKey] ?? 0
+    if (!weight) continue
+    score += (feature.sign || 1) * weight * feature.compute(featureCtx)
   }
+  return score
+}
 
-  return (
-    cfg.wAffinity * affinity +
-    cfg.wContent * content +
-    (cfg.wColor ?? DEFAULTS.wColor) * colorSim +
-    (cfg.wCaption ?? DEFAULTS.wCaption) * captionSim +
-    cfg.wFreshness * freshness -
-    cfg.wRecent * recent
-  )
+/** 特征贡献解释（供调试/“为什么刷到它”扩展；不改变既有 buildReason 文案） */
+export function explainScore(img, ctx, cfg, now) {
+  const tags = ctx.tagsByImage.get(img.id) || []
+  const norm = tags.length ? Math.sqrt(tags.length) : 1
+  const featureCtx = { img, ctx, cfg, now, tags, norm }
+  const out = []
+  for (const feature of SCORE_FEATURES) {
+    const weight = cfg[feature.weightKey] ?? DEFAULTS[feature.weightKey] ?? 0
+    if (!weight) continue
+    const value = feature.compute(featureCtx)
+    out.push({
+      key: feature.key,
+      label: feature.label,
+      value,
+      contribution: (feature.sign || 1) * weight * value,
+      text: feature.explain?.(value) || '',
+    })
+  }
+  return out
 }
 
 function violatesConsecutive(tags, recentGroups, n) {
@@ -388,8 +487,46 @@ function violatesTone(tone, recentTones, n) {
   return true
 }
 
+// 多样性约束链（约束链注册化）：按顺序评估；hard=直接排除，soft=有替代候选时优先排除（无候选时回退）
+export const DIVERSITY_CONSTRAINTS = [
+  {
+    key: 'tag',
+    label: '连续同标签上限',
+    level: 'hard',
+    check: (tags, _tone, _isVideo, _videoRun, recentGroups, _recentTones, cfg) =>
+      violatesConsecutive(tags, recentGroups, cfg.maxConsecutiveTag),
+  },
+  {
+    key: 'tone',
+    label: '连续同明暗上限',
+    level: 'soft',
+    check: (_tags, tone, _isVideo, _videoRun, _recentGroups, recentTones, cfg) =>
+      violatesTone(tone, recentTones, cfg.maxConsecutiveTone ?? DEFAULTS.maxConsecutiveTone),
+  },
+  {
+    key: 'video',
+    label: '连续视频上限',
+    level: 'soft',
+    check: (_tags, _tone, isVideo, videoRun, _recentGroups, _recentTones, cfg) =>
+      isVideo &&
+      videoRun >= Math.max(1, Math.floor(cfg.maxConsecutiveVideo ?? DEFAULTS.maxConsecutiveVideo)),
+  },
+]
+
+/** 返回违规级别：0 无 / 1 仅软约束（明暗或视频节奏）/ 2 硬约束（同标签），供 rank 分组候选 */
+export function diversityViolationCode(tags, tone, isVideo, videoRun, recentGroups, recentTones, cfg) {
+  let code = 0
+  for (let i = 0; i < DIVERSITY_CONSTRAINTS.length; i++) {
+    const constraint = DIVERSITY_CONSTRAINTS[i]
+    if (!constraint.check(tags, tone, isVideo, videoRun, recentGroups, recentTones, cfg)) continue
+    if (constraint.level === 'hard') return 2
+    code = 1
+  }
+  return code
+}
+
 /**
- * Top-K + Softmax 加权随机抽样，并施加连续同标签与连续同明暗色调约束；ε-greedy 保留全局探索。
+ * Top-K + Softmax 加权随机抽样，并施加多样性约束链（同标签/明暗/视频节奏）；ε-greedy 保留全局探索。
  * 性能：预排序一次 + 活跃位图 + 头部游标；利用分支只取前 topK，探索分支单次遍历存活项并分组候选，
  * 避免每步全量排序、slice 分配与多次过滤。
  */
@@ -416,6 +553,9 @@ export function rank(scored, tagsByImage, cfg, colorsByImage = null) {
     ? sorted.map((it) => colorTone(colorsByImage.get(it.id)))
     : null
   const tagsByPos = sorted.map((it) => tagsByImage.get(it.id) || [])
+  // 视频节奏约束（属于多样性约束链的 soft 约束）
+  const videoByPos = sorted.map((it) => it.mediaType === 'video')
+  let videoRun = 0
 
   const collectTop = (k) => {
     while (head < total && !alive[head]) head++
@@ -440,9 +580,17 @@ export function rank(scored, tagsByImage, cfg, colorsByImage = null) {
       const tagOnly = []
       for (let i = head; i < total; i++) {
         if (!alive[i]) continue
-        const tagBad = violatesConsecutive(tagsByPos[i], recentGroups, cfg.maxConsecutiveTag)
-        if (tagBad) continue
-        if (toneByPos && violatesTone(toneByPos[i], recentTones, toneLimit)) {
+        const code = diversityViolationCode(
+          tagsByPos[i],
+          toneByPos ? toneByPos[i] : null,
+          videoByPos[i],
+          videoRun,
+          recentGroups,
+          recentTones,
+          cfg,
+        )
+        if (code === 2) continue
+        if (code === 1) {
           tagOnly.push(i)
         } else {
           both.push(i)
@@ -460,10 +608,18 @@ export function rank(scored, tagsByImage, cfg, colorsByImage = null) {
       let candidates = []
       let tagFallback = []
       for (const idx of pool) {
-        const tagBad = violatesConsecutive(tagsByPos[idx], recentGroups, cfg.maxConsecutiveTag)
-        if (tagBad) continue
+        const code = diversityViolationCode(
+          tagsByPos[idx],
+          toneByPos ? toneByPos[idx] : null,
+          videoByPos[idx],
+          videoRun,
+          recentGroups,
+          recentTones,
+          cfg,
+        )
+        if (code === 2) continue
         tagFallback.push(idx)
-        if (!(toneByPos && violatesTone(toneByPos[idx], recentTones, toneLimit))) {
+        if (code === 0) {
           candidates.push(idx)
         }
       }
@@ -479,6 +635,8 @@ export function rank(scored, tagsByImage, cfg, colorsByImage = null) {
       recentTones.push(toneByPos[idx])
       if (recentTones.length > toneWindow) recentTones.shift()
     }
+    if (videoByPos[idx]) videoRun++
+    else videoRun = 0
     if (idx !== undefined && alive[idx]) {
       alive[idx] = 0
       aliveCount--
@@ -518,13 +676,17 @@ function buildReason(img, ctx, cfg, now, colorSim, captionSim, tags) {
     if (names.length) return `常看标签：${names.join('、')}`
   }
   const ageDays = Math.max(0, (now - (img.importedAt || now)) / 86400000)
+  if (img.mediaType === 'video' && ctx.videoEngagement != null && ctx.videoEngagement >= 0.65) {
+    return '近期视频完播表现好，优先展示'
+  }
   if (ageDays <= 9) return '新导入图片，优先展示'
   return '探索新内容，保持刷图新鲜感'
 }
 
 export async function buildFeed(mode, options = {}) {
   const now = Date.now()
-  const all = await mediaRepo.allImages()
+  // 混合媒体目录：图片（数字 id）+ 视频（`v:<id>` 键），共享事件与标签画像
+  const all = await listAllMedia()
   const only = options.onlyIds ? new Set(options.onlyIds) : null
   const exclude = options.excludeIds ? new Set(options.excludeIds) : null
   const usable = all.filter(
@@ -540,7 +702,7 @@ export async function buildFeed(mode, options = {}) {
     tagRepo.allTags(),
   ])
   const usableIds = new Set(ids)
-  // 回收站图片不参与画像与近期喜欢（恢复后事件仍在，会自动重新计入）
+  // 回收站媒体（图片/视频）不参与画像与近期喜欢（恢复后事件仍在，会自动重新计入）
   const events = allEvents.filter((ev) => usableIds.has(ev.imageId))
 
   const tagsByImage = new Map()
@@ -549,10 +711,11 @@ export async function buildFeed(mode, options = {}) {
     tagsByImage.get(row.imageId).push(row.tagId)
   }
   const tagNameById = new Map((tags || []).map((t) => [t.id, t.name]))
-  const profile = buildProfile(events, usable, tagsByImage, now, cfg.halfLifeDays)
+  const profile = buildProfile(events, usable, tagsByImage, now, cfg.halfLifeDays, cfg)
   const likedTags = buildLikedTags(events, usable, tagsByImage)
   const { likedColors, likedTokens } = buildLikedContent(events, usable)
-  const ctx = { profile, likedTags, tagsByImage, likedColors, likedTokens, tagNameById }
+  const videoEngagement = computeVideoEngagement(events, now, cfg.halfLifeDays)
+  const ctx = { profile, likedTags, tagsByImage, likedColors, likedTokens, tagNameById, videoEngagement }
 
   const colorsByImage = new Map()
   for (const img of usable) {
@@ -564,7 +727,7 @@ export async function buildFeed(mode, options = {}) {
     const colorSim = likedColors.length ? bestColorSimilarity(img.dominantColor, likedColors) : 0
     const captionSim = likedTokens.size ? captionSimilarity(img.caption, likedTokens) : 0
     reasonCache.set(img.id, buildReason(img, ctx, cfg, now, colorSim, captionSim, tagsOfImage))
-    return { id: img.id, score: scoreImage(img, ctx, cfg, now) }
+    return { id: img.id, score: scoreImage(img, ctx, cfg, now), mediaType: img.mediaType }
   })
   return rank(scored, tagsByImage, cfg, colorsByImage)
 }

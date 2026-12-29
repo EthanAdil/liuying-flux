@@ -8,14 +8,21 @@ import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useInfiniteSentinel, useProgressiveList } from '@/composables/useProgressiveList'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 import { useSideMenu } from '@/composables/useSideMenu'
-import { checkImportDuplicates, collectFromDirectory } from '@/services/importer'
+import { collectFromDirectory } from '@/services/importer'
+import { useLibraryImport } from '@/composables/useLibraryImport'
+import { useLibrarySelection } from '@/composables/useLibrarySelection'
 import { mediaForFile, mediaOf } from '@/services/media/registry'
+import { isVideoFeedKey, videoFeedKey, videoIdFromFeedKey } from '@/services/media/feedKeys'
+import { normalizeImageMedia, normalizeVideoMedia } from '@/services/media/catalog'
+import { useVideoStore } from '@/video/stores/video'
+import VideoTile from '@/video/components/VideoTile.vue'
 import ImageTile from '@/components/ImageTile.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import LikeHeart from '@/components/LikeHeart.vue'
 
 const store = useAppStore()
+const videoStore = useVideoStore()
 const { show } = useToast()
 const router = useRouter()
 const { open: menuOpen, openMenu } = useSideMenu()
@@ -144,14 +151,34 @@ function onVisibilityChange() {
   if (document.hidden) clearPickerTimer()
 }
 
-// ---------- 导入流程 ----------
+// ---------- 导入流程（useLibraryImport composable） ----------
 const dragging = ref(false)
-const importing = ref(null) // { phase, index, total, name, imported, duplicated, duplicateImported, failed }
-const importResult = ref(null)
-const duplicateDialog = ref(null) // { files, hashes, duplicates }
-const showImport = ref(false)
 const importSheetRef = ref(null)
-let cancelRequested = false
+const {
+  importing,
+  importResult,
+  duplicateDialog,
+  showImport,
+  progressPct,
+  stageLabel,
+  summary,
+  duplicateMessage,
+  openImport,
+  runImport,
+  cancelDuplicateImport,
+  confirmDuplicateImport,
+  cancelImport,
+} = useLibraryImport({
+  store,
+  show,
+  hooks: {
+    onStart: () => {
+      clearPickerTimer()
+      pickerStuck.value = false
+    },
+    onChanged: () => schedule(),
+  },
+})
 
 useDialogFocus(importSheetRef, {
   active: () => showImport.value,
@@ -159,168 +186,6 @@ useDialogFocus(importSheetRef, {
     showImport.value = false
   },
 })
-
-function openImport() {
-  showImport.value = true
-}
-
-const progressPct = computed(() => {
-  if (!importing.value?.total) return 0
-  if (typeof importing.value.percent === 'number') {
-    return Math.min(100, Math.round(importing.value.percent))
-  }
-  return Math.min(100, Math.round((importing.value.index / importing.value.total) * 100))
-})
-
-const STAGE_LABELS = {
-  check: '校验重复',
-  hash: '校验内容',
-  derive: '生成派生图',
-  write: '写入存储',
-  meta: '读取元数据',
-  done: '完成',
-}
-function stageLabel(stage) {
-  return STAGE_LABELS[stage] || ''
-}
-
-function summary(r) {
-  const parts = []
-  if (r.cancelled) parts.push('已停止')
-  if (r.imported) {
-    parts.push(`导入 ${r.imported} 张${r.duplicateImported ? `（含重复导入 ${r.duplicateImported} 张）` : ''}`)
-  }
-  if (r.duplicated) parts.push(`跳过重复 ${r.duplicated} 张`)
-  if (r.failed) parts.push(`失败 ${r.failed} 张`)
-  if (r.quotaWarning) parts.push('存储余量可能不足')
-  return parts.join(' · ') || '没有可导入的图片'
-}
-
-const duplicateMessage = computed(() => {
-  const pending = duplicateDialog.value
-  if (!pending) return ''
-  const list = pending.duplicates
-  const names = list.slice(0, 5).map((d) => d.name)
-  const lines = []
-  if (list.length === 1) {
-    lines.push(`图片「${list[0].name}」已存在于当前导入列表中，是否仍要继续导入？`)
-  } else {
-    lines.push(`以下 ${list.length} 张图片已存在于当前导入列表中：`)
-    for (const name of names) lines.push(`· ${name}`)
-    if (list.length > names.length) lines.push(`…另有 ${list.length - names.length} 张`)
-    lines.push('是否仍要继续导入？')
-  }
-  lines.push('确认继续后，重复图片会导入图库并标注为「重复导入」。')
-  return lines.join('\n')
-})
-
-async function runImport(files) {
-  const list = Array.from(files || [])
-  if (!list.length || importing.value || duplicateDialog.value) return
-  clearPickerTimer()
-  pickerStuck.value = false
-  importResult.value = null
-  cancelRequested = false
-  showImport.value = true
-  importing.value = {
-    phase: 'check',
-    index: 0,
-    total: list.length,
-    name: '',
-    imported: 0,
-    duplicated: 0,
-    duplicateImported: 0,
-    failed: 0,
-    stage: 'check',
-    percent: 0,
-  }
-  store.ensurePersistentStorage().catch(() => undefined)
-  let scan
-  try {
-    scan = await checkImportDuplicates(list, {
-      onProgress: (p) => {
-        importing.value = { ...p, phase: 'check' }
-      },
-      shouldStop: () => cancelRequested,
-    })
-  } catch (e) {
-    importing.value = null
-    cancelRequested = false
-    show('重复校验失败：' + (e instanceof Error ? e.message : '未知错误'))
-    return
-  }
-  if (scan.cancelled || cancelRequested) {
-    importing.value = null
-    cancelRequested = false
-    show('已取消导入')
-    return
-  }
-  if (scan.duplicates.length) {
-    importing.value = null
-    showImport.value = false
-    duplicateDialog.value = {
-      files: list,
-      hashes: scan.hashes,
-      duplicates: scan.duplicates,
-    }
-    return
-  }
-  await executeImport(list, { hashes: scan.hashes, allowDuplicates: false })
-}
-
-async function executeImport(files, { hashes = [], allowDuplicates = false } = {}) {
-  cancelRequested = false
-  showImport.value = true
-  importing.value = {
-    phase: 'import',
-    index: 0,
-    total: files.length,
-    name: '',
-    imported: 0,
-    duplicated: 0,
-    duplicateImported: 0,
-    failed: 0,
-    stage: 'hash',
-    percent: 0,
-  }
-  try {
-    const r = await store.importPicked(files, {
-      hashes,
-      allowDuplicates,
-      onProgress: (p) => {
-        importing.value = { ...p, phase: 'import' }
-      },
-      shouldStop: () => cancelRequested,
-    })
-    importResult.value = { ...r, total: files.length }
-    show(summary(r))
-    schedule()
-  } catch (e) {
-    show(e instanceof Error ? e.message : '导入失败')
-  } finally {
-    importing.value = null
-    cancelRequested = false
-  }
-}
-
-function cancelDuplicateImport() {
-  if (!duplicateDialog.value) return
-  duplicateDialog.value = null
-  showImport.value = true
-  show('已取消导入')
-}
-
-function confirmDuplicateImport() {
-  const pending = duplicateDialog.value
-  if (!pending) return
-  duplicateDialog.value = null
-  executeImport(pending.files, { hashes: pending.hashes, allowDuplicates: true })
-}
-
-function cancelImport() {
-  cancelRequested = true
-  show('正在停止导入…')
-}
 
 async function onDirectory(e) {
   const files = Array.from(e.target.files || [])
@@ -364,6 +229,12 @@ function onPaste(e) {
 // ---------- 搜索与范围筛选 ----------
 const query = ref('')
 const scope = ref('all') // all | favorite | candidate | trash
+const mediaType = ref('all') // all | image | video
+const MEDIA_TYPES = [
+  { key: 'all', label: '全部类型' },
+  { key: 'image', label: '图片' },
+  { key: 'video', label: '视频' },
+]
 const selectedTags = ref([])
 const tagOp = ref('or')
 const sortBy = ref('auto') // auto | relevance | newest | oldest | takenAt | name
@@ -384,11 +255,16 @@ useDialogFocus(filterSheetRef, {
   },
 })
 
+const videoByKey = computed(
+  () => new Map(videoStore.records.map((v) => [videoFeedKey(v.id), normalizeVideoMedia(v)])),
+)
 const counts = computed(() => ({
-  all: store.images.length,
-  favorite: store.images.filter((i) => i.isFavorite).length,
-  candidate: store.images.filter((i) => i.captionStatus === 'candidate').length,
-  trash: store.trash.length,
+  all: store.images.length + videoStore.videos.length,
+  favorite: store.images.filter((i) => i.isFavorite).length + videoStore.favoriteCount,
+  candidate:
+    store.images.filter((i) => i.captionStatus === 'candidate').length +
+    videoStore.videos.filter((v) => v.captionStatus === 'candidate').length,
+  trash: store.trash.length + videoStore.trash.length,
 }))
 const scopes = computed(() => [
   { key: 'all', label: '全部', count: counts.value.all },
@@ -413,10 +289,13 @@ function toTs(dateStr, endOfDay = false) {
   return Number.isNaN(d.getTime()) ? undefined : d.getTime()
 }
 
-/** 回收站图片不在全文索引内：按与检索一致的条件在本地过滤、排序 */
+/** 回收站媒体（图片+视频）不在全文索引内：按与检索一致的条件在本地过滤、排序 */
 async function searchTrash({ query: rawQuery, tagIds, tagOp: op, dateFrom: df, dateTo: dt, source: src, sort }) {
-  await store.loadTrash()
-  const list = store.trash
+  await Promise.all([store.loadTrash(), videoStore.loadVideos().catch(() => undefined)])
+  const list = [
+    ...store.trash.map((img) => normalizeImageMedia(img)),
+    ...videoStore.trash.map((v) => normalizeVideoMedia(v)),
+  ]
   if (!list.length) return []
   const keyword = String(rawQuery || '').trim().toLowerCase()
   const from = toTs(df, false)
@@ -492,12 +371,17 @@ async function doSearch() {
         ...params,
         favoriteOnly: scope.value === 'favorite',
       })
-      const byId = new Map(store.images.map((i) => [i.id, i]))
-      list = ids.map((id) => byId.get(id)).filter(Boolean)
+      const imageById = new Map(store.images.map((i) => [i.id, i]))
+      // 检索索引同时包含图片（数字 id）与视频（v:<id> 键）
+      list = ids
+        .map((id) => (isVideoFeedKey(id) ? videoByKey.value.get(id) : imageById.get(id)))
+        .filter(Boolean)
       if (scope.value === 'candidate') {
-        list = list.filter((img) => img.captionStatus === 'candidate')
+        list = list.filter((item) => item.captionStatus === 'candidate')
       }
     }
+    if (mediaType.value === 'image') list = list.filter((item) => !isVideoFeedKey(item.id))
+    else if (mediaType.value === 'video') list = list.filter((item) => isVideoFeedKey(item.id))
     if (seq !== searchSeq) return
     results.value = list
     resetPaging()
@@ -541,6 +425,13 @@ function setScope(next) {
   if (next === 'trash') store.loadTrash().catch(() => undefined)
 }
 
+function setMediaType(next) {
+  if (mediaType.value === next) return
+  mediaType.value = next
+  resetPaging()
+  exitSelection()
+}
+
 // ---------- 渐进渲染 ----------
 const {
   shown: visibleResults,
@@ -553,17 +444,29 @@ useInfiniteSentinel(moreBtn, loadMore)
 
 const emptyTitle = computed(() => {
   if (loading.value) return '正在搜索…'
-  if (scope.value === 'trash') return counts.value.trash ? '没有匹配的回收站图片' : '回收站是空的'
-  if (hasAnyFilter.value) return '没有匹配的图片'
+  if (scope.value === 'trash') {
+    return counts.value.trash ? '没有匹配的回收站内容' : '回收站是空的'
+  }
+  if (hasAnyFilter.value) return mediaType.value === 'video' ? '没有匹配的视频' : '没有匹配的内容'
+  if (mediaType.value === 'video') {
+    if (scope.value === 'favorite') return '还没有收藏的视频'
+    if (scope.value === 'candidate') return '没有待确认配文的视频'
+    return '还没有视频'
+  }
   if (scope.value === 'favorite') return '还没有收藏的图片'
   if (scope.value === 'candidate') return '没有待确认的配文'
   return '还没有图片'
 })
 const emptyDesc = computed(() => {
   if (scope.value === 'trash') {
-    return counts.value.trash ? '换个关键词，或清空筛选条件再试试。' : '删除的图片会先放进回收站，可随时恢复。'
+    return counts.value.trash ? '换个关键词，或清空筛选条件再试试。' : '删除的内容会先放进回收站，可随时恢复。'
   }
   if (hasAnyFilter.value) return '换个关键词，或减少筛选条件再试试。'
+  if (mediaType.value === 'video') {
+    return scope.value === 'all'
+      ? '可在「视频」页导入本地视频，导入后会同步进入图库与检索。'
+      : '切换范围或收藏更多视频后再来看看。'
+  }
   if (scope.value === 'all') return '点击右上角「导入」，把本地图片导入图库后开始刷图。'
   return '切换范围或导入更多图片后再来看看。'
 })
@@ -574,102 +477,43 @@ function playFrom(index) {
   router.push('/')
 }
 
-// ---------- 批量选择 ----------
-const selecting = ref(false)
-const selectedIds = ref([])
-const selectedSet = computed(() => new Set(selectedIds.value))
-const allSelected = computed(
-  () => results.value.length > 0 && selectedIds.value.length === results.value.length,
-)
+// ---------- 批量选择（useLibrarySelection composable） ----------
+const {
+  selecting,
+  selectedIds,
+  selectedSet,
+  selectableIds,
+  allSelected,
+  confirmBatchDelete,
+  batchAllFav,
+  showBatchTags,
+  batchTagIds,
+  toggleSelectMode,
+  exitSelection,
+  toggleSelect,
+  selectAll,
+  batchFavorite,
+  openBatchTags,
+  toggleBatchTag,
+  batchDelete,
+} = useLibrarySelection({ store, show, results, resetPaging, schedule })
 
-function toggleSelectMode() {
-  selecting.value = !selecting.value
-  selectedIds.value = []
-}
-
-function exitSelection() {
-  selecting.value = false
-  selectedIds.value = []
-  showBatchTags.value = false
-  confirmBatchDelete.value = false
-}
-
-function toggleSelect(id) {
-  selectedIds.value = selectedIds.value.includes(id)
-    ? selectedIds.value.filter((x) => x !== id)
-    : [...selectedIds.value, id]
-}
-
-function selectAll() {
-  selectedIds.value = allSelected.value ? [] : results.value.map((i) => i.id)
-}
-
-function onTileClick(img) {
+function onTileClick(item) {
+  if (isVideoFeedKey(item.id)) {
+    if (selecting.value) return
+    // 视频在详情页提供配文/标签/喜欢/回收站/彻底删除管理
+    router.push({
+      name: 'video-detail',
+      params: { id: item.mediaId ?? videoIdFromFeedKey(item.id) },
+      query: scope.value === 'favorite' ? { scope: 'favorite' } : {},
+    })
+    return
+  }
   if (selecting.value) {
-    toggleSelect(img.id)
+    toggleSelect(item.id)
     return
   }
-  openDetail(img)
-}
-
-const confirmBatchDelete = ref(false)
-const batchAllFav = computed(() => {
-  const selected = store.images.filter((i) => selectedSet.value.has(i.id))
-  return selected.length > 0 && selected.every((i) => i.isFavorite)
-})
-
-async function batchFavorite() {
-  if (!selectedIds.value.length) return
-  const allFav = batchAllFav.value
-  try {
-    await store.setFavoriteMany(selectedIds.value, !allFav)
-    show(allFav ? '已取消收藏' : '已收藏所选图片')
-    schedule()
-  } catch (e) {
-    show(e instanceof Error ? e.message : '操作失败')
-  }
-}
-
-const showBatchTags = ref(false)
-const batchTagIds = ref([])
-
-async function openBatchTags() {
-  if (!selectedIds.value.length) return
-  const sets = await Promise.all(selectedIds.value.map((id) => store.tagsForImage(id)))
-  batchTagIds.value = sets.length
-    ? sets.reduce((acc, curr) => acc.filter((t) => curr.includes(t)))
-    : []
-  showBatchTags.value = true
-}
-
-async function toggleBatchTag(tagId) {
-  const add = !batchTagIds.value.includes(tagId)
-  try {
-    await store.applyTagMany(selectedIds.value, tagId, add)
-    batchTagIds.value = add
-      ? [...batchTagIds.value, tagId]
-      : batchTagIds.value.filter((t) => t !== tagId)
-    schedule()
-  } catch (e) {
-    show(e instanceof Error ? e.message : '批量设置标签失败')
-  }
-}
-
-async function batchDelete() {
-  if (!selectedIds.value.length) return
-  if (!confirmBatchDelete.value) {
-    confirmBatchDelete.value = true
-    return
-  }
-  const n = selectedIds.value.length
-  try {
-    await store.softDeleteMany(selectedIds.value)
-    exitSelection()
-    show(`已将 ${n} 张移入回收站`)
-    schedule()
-  } catch (e) {
-    show(e instanceof Error ? e.message : '批量删除失败')
-  }
+  openDetail(item)
 }
 
 function goTags() {
@@ -824,11 +668,12 @@ useCriticalTask('importing', () => !!importing.value || !!duplicateDialog.value)
 useCriticalTask('editing', () => !!active.value || showBatchTags.value || selecting.value)
 
 watch(
-  [query, selectedTags, tagOp, sortBy, dateFrom, dateTo, source, scope],
+  [query, selectedTags, tagOp, sortBy, dateFrom, dateTo, source, scope, mediaType],
   schedule,
   { deep: true },
 )
 watch(() => store.images, () => schedule())
+watch(() => videoStore.records, () => schedule(), { deep: true })
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -838,6 +683,12 @@ onMounted(async () => {
     await store.initialize()
   } catch {
     /* 初始化错误由 App 统一提示 */
+  }
+  try {
+    await videoStore.initialize()
+    await videoStore.loadVideos()
+  } catch {
+    /* 视频库不可用时仍可检索图片 */
   }
   await store.loadTrash().catch(() => undefined)
   const preset = store.consumePendingSearch()
@@ -875,7 +726,7 @@ onBeforeUnmount(() => {
         </button>
         <div class="head-title">
           <h1>图库</h1>
-          <div class="sub">共 {{ counts.all }} 张 · 待确认配文 {{ counts.candidate }} 张</div>
+          <div class="sub">共 {{ counts.all }} 项 · 待确认配文 {{ counts.candidate }} 项</div>
         </div>
       </div>
       <div class="head-actions">
@@ -884,7 +735,7 @@ onBeforeUnmount(() => {
           {{ importing ? `${progressPct}%` : '导入' }}
         </button>
         <button
-          v-if="scope !== 'trash' && store.images.length"
+          v-if="scope !== 'trash' && selectableIds.length"
           class="btn sm"
           :class="selecting ? 'ghost' : 'outline'"
           type="button"
@@ -929,6 +780,19 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
+    <div class="chips scroll type-row" aria-label="媒体类型">
+      <button
+        v-for="t in MEDIA_TYPES"
+        :key="t.key"
+        class="chip"
+        :class="{ on: mediaType === t.key }"
+        type="button"
+        @click="setMediaType(t.key)"
+      >
+        {{ t.label }}
+      </button>
+    </div>
+
     <div v-if="store.tags.length" class="chips scroll tag-row" aria-label="标签筛选">
       <button
         v-for="t in store.tags"
@@ -954,7 +818,7 @@ onBeforeUnmount(() => {
 
     <div class="result-bar">
       <div class="result-left">
-        <span>{{ loading ? '正在搜索…' : `${results.length} 张结果` }}</span>
+        <span>{{ loading ? '正在搜索…' : `${results.length} 项结果` }}</span>
         <button
           v-if="results.length && scope !== 'trash'"
           class="link-btn accent play-all"
@@ -983,15 +847,17 @@ onBeforeUnmount(() => {
     <template v-if="visibleResults.length">
       <div class="media-grid">
         <div
-          v-for="(img, idx) in visibleResults"
-          :key="img.id"
+          v-for="(item, idx) in visibleResults"
+          :key="item.id"
           class="media-cell"
-          @click="onTileClick(img)"
+          @click="onTileClick(item)"
         >
+          <VideoTile v-if="isVideoFeedKey(item.id)" :video="item" />
           <ImageTile
-            :image="img"
+            v-else
+            :image="item"
             :selectable="selecting && scope !== 'trash'"
-            :selected="selectedSet.has(img.id)"
+            :selected="selectedSet.has(item.id)"
             :playable="scope !== 'trash'"
             @play="playFrom(idx)"
           />
@@ -1498,6 +1364,7 @@ onBeforeUnmount(() => {
   line-height: 1;
 }
 .scope-row { margin: 0 0 8px; }
+.type-row { margin: 0 0 8px; }
 .tag-row { margin: 0 0 8px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .manage-chip {

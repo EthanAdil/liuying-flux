@@ -1,4 +1,5 @@
 import { getDB } from './idb'
+import { emitLibraryReloaded } from '@/services/events/publish'
 
 export const BACKUP_DATA_STORES = ['images', 'tags', 'imageTags', 'events', 'settings']
 
@@ -14,5 +15,6 @@ export const backupRepo = {
     for (const ev of data.events) await tx.objectStore('events').put(ev)
     for (const s of data.settings) await tx.objectStore('settings').put(s)
     await tx.done
+    emitLibraryReloaded({ source: 'backup-restore' })
   },
 }

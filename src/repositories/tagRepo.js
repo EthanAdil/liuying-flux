@@ -1,4 +1,5 @@
 import { getDB } from './idb'
+import { emitTagsChanged } from '@/services/events/publish'
 
 /** 标签仓储：tags、imageTags 及跨两表事务（删除/合并/批量打标） */
 export const tagRepo = {
@@ -6,10 +7,13 @@ export const tagRepo = {
     return (await getDB()).getAll('tags')
   },
   async addTag(tag) {
-    return (await getDB()).add('tags', tag)
+    const id = await (await getDB()).add('tags', tag)
+    emitTagsChanged({ action: 'add', id })
+    return id
   },
   async putTag(tag) {
     await (await getDB()).put('tags', tag)
+    emitTagsChanged({ action: 'update', id: tag?.id ?? null })
   },
   async deleteTag(id) {
     const d = await getDB()
@@ -20,6 +24,7 @@ export const tagRepo = {
       await tx.objectStore('imageTags').delete([rel.imageId, rel.tagId])
     }
     await tx.done
+    emitTagsChanged({ action: 'delete', id })
   },
   /** 将 sourceTagId 的图片关联迁移到 targetTagId 并删除源标签，同一事务完成 */
   async mergeTags(sourceTagId, targetTagId) {
@@ -43,6 +48,7 @@ export const tagRepo = {
     }
     await tagStore.delete(sourceTagId)
     await tx.done
+    emitTagsChanged({ action: 'merge', sourceId: sourceTagId, targetId: targetTagId })
     return { moved: rels.length }
   },
   async allImageTags() {
@@ -72,6 +78,7 @@ export const tagRepo = {
       if (!existingIds.has(tagId)) await store.put({ imageId, tagId, source: 'manual' })
     }
     await tx.done
+    emitTagsChanged({ action: 'set-tags', id: imageId, tagIds: [...wanted] })
   },
   /**
    * 批量添加/移除同一标签：单事务完成，返回实际发生变化的图片及其最新标签集合，
@@ -97,6 +104,7 @@ export const tagRepo = {
       }
     }
     await tx.done
+    emitTagsChanged({ action: 'batch-tags', ids: [...ids], tagId, add: !!add })
     return changes
   },
   /** 标签使用次数统计（供标签页/设置页展示，视图不再直连 IndexedDB） */

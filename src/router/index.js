@@ -18,6 +18,13 @@ export const router = createRouter({
     { path: '/', name: 'feed', component: FeedView },
     { path: '/gallery', name: 'gallery', component: GalleryView },
     { path: '/library', name: 'library', component: LibraryView },
+    // 视频模块独立路由（懒加载）：不引入图片模块组件、状态或服务
+    { path: '/videos', name: 'videos', component: () => import('@/video/views/VideoLibraryView.vue') },
+    {
+      path: '/videos/:id',
+      name: 'video-detail',
+      component: () => import('@/video/views/VideoDetailView.vue'),
+    },
     // 旧「检索」路由兼容：合并进图库
     { path: '/search', redirect: '/library' },
     { path: '/tags', name: 'tags', component: TagsView },

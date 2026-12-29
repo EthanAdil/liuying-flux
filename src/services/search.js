@@ -1,7 +1,8 @@
 import MiniSearch from 'minisearch'
-import { mediaRepo } from '../repositories/mediaRepo'
 import { tagRepo } from '../repositories/tagRepo'
 import { searchIndexRepo } from '../repositories/searchIndexRepo'
+import { listAllMedia } from './media/catalog'
+import { subscribeDomainEvent } from './events/domainEvents'
 
 /** 中文 bigram 分词：兼顾单字、相邻两字与整词命中 */
 export function tokenize(input) {
@@ -86,12 +87,14 @@ async function loadMirror() {
   if (loaded) return
   if (loadPromise) return loadPromise
   loadPromise = (async () => {
-    const [images, tags, rels] = await Promise.all([
-      mediaRepo.allImages(),
+    // 统一媒体目录：图片（数字 id）与视频（v:<id> 键）共同进入检索镜像，
+    // 文档字段沿用 caption / originalName / tagNames；候选配文不参与索引。
+    const [media, tags, rels] = await Promise.all([
+      listAllMedia({ includeDeleted: true }),
       tagRepo.allTags(),
       tagRepo.allImageTags(),
     ])
-    mirror = new Map(images.map((img) => [img.id, img]))
+    mirror = new Map(media.map((item) => [item.id, item]))
     tagNames = new Map(tags.map((t) => [t.id, t.name]))
     imageTagIds = new Map()
     for (const rel of rels) {
@@ -365,4 +368,80 @@ export async function search(filters = {}) {
     result.sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0))
   }
   return result.map((i) => i.id)
+}
+
+// ---------- 检索投影订阅（S8 观察者）：媒体/标签/恢复事件触发防抖重建 ----------
+let projectionAttached = false
+let projectionTimer = 0
+let projectionRunning = false
+let projectionPending = false
+let projectionUnsubs = []
+
+async function runProjectionRefresh() {
+  if (projectionRunning) {
+    projectionPending = true
+    return
+  }
+  projectionRunning = true
+  try {
+    // 投影失败时保留当前可用索引，等待后续事件或手动重建；不影响写入与浏览主流程
+    await rebuildIndex()
+  } catch {
+    /* 降级：下次事件或手动重建可恢复 */
+  } finally {
+    projectionRunning = false
+    if (projectionPending) {
+      projectionPending = false
+      runProjectionRefresh()
+    }
+  }
+}
+
+/**
+ * 挂载检索投影订阅：监听 media:changed / tags:changed / library:reloaded 防抖重建索引。
+ * 返回卸载函数（测试或热更新使用）。
+ */
+export function setupSearchProjection({ debounceMs = 40 } = {}) {
+  if (projectionAttached) return () => {}
+  projectionAttached = true
+  const schedule = () => {
+    if (projectionTimer) clearTimeout(projectionTimer)
+    projectionTimer = setTimeout(() => {
+      projectionTimer = 0
+      runProjectionRefresh()
+    }, debounceMs)
+  }
+  projectionUnsubs = [
+    subscribeDomainEvent('library:reloaded', schedule),
+    subscribeDomainEvent('media:changed', schedule),
+    subscribeDomainEvent('tags:changed', schedule),
+  ]
+  return () => {
+    if (projectionTimer) clearTimeout(projectionTimer)
+    projectionTimer = 0
+    for (const unsub of projectionUnsubs) unsub()
+    projectionUnsubs = []
+    projectionAttached = false
+  }
+}
+
+/** 立即执行当前防抖中的投影重建（测试与跨标签页同步确认使用） */
+export async function flushSearchProjection() {
+  if (projectionTimer) {
+    clearTimeout(projectionTimer)
+    projectionTimer = 0
+    await runProjectionRefresh()
+  } else if (projectionRunning) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+/** 投影重建入口（降级恢复 / 手动重建）：失败返回 false 不抛出 */
+export async function rebuildSearchProjection() {
+  try {
+    await rebuildIndex()
+    return true
+  } catch {
+    return false
+  }
 }

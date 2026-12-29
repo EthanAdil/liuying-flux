@@ -22,7 +22,10 @@ const editing = ref(props.startEditing)
 const draft = ref(props.image.caption || props.image.captionCandidate || '')
 const sourceDraft = ref(props.image.sourceUrl || '')
 const tagSection = ref(null)
-const thumbPath = computed(() => props.image.thumbSmall)
+// 视频复用同一详情弹层：不读取图片缩略图，改为播放占位（封面由外层展示/不预览）
+const isVideo = computed(() => props.image?.mediaType === 'video')
+const sheetTitle = computed(() => (isVideo.value ? '视频详情' : '图片详情'))
+const thumbPath = computed(() => (isVideo.value ? '' : props.image.thumbSmall))
 const thumbRevision = computed(() => props.image.derivedVersion || 0)
 const { url } = useImageUrl(thumbPath, thumbRevision)
 
@@ -83,7 +86,7 @@ function fmtSize(bytes) {
     >
       <div class="sheet-grabber"></div>
       <div class="sheet-head">
-        <span id="detail-sheet-title" class="sheet-title">图片详情</span>
+        <span id="detail-sheet-title" class="sheet-title">{{ sheetTitle }}</span>
         <button class="sheet-close" aria-label="关闭" @click="emit('close')">
           <AppIcon name="close" :size="16" />
         </button>
@@ -91,6 +94,9 @@ function fmtSize(bytes) {
 
       <div class="file-row">
         <img v-if="url" :src="url" class="thumb" alt="" />
+        <span v-else-if="isVideo" class="thumb video-thumb" aria-hidden="true">
+          <AppIcon name="play" :size="20" />
+        </span>
         <div class="file-meta">
           <span class="file-name">{{ image.originalName }}</span>
           <span class="file-sub">{{ image.width }}×{{ image.height }} · {{ fmtSize(image.size) }}</span>
@@ -178,6 +184,7 @@ function fmtSize(bytes) {
   border: 1px solid var(--line);
 }
 .thumb { width: 52px; height: 52px; flex: none; border-radius: 8px; object-fit: cover; background: #000; }
+.video-thumb { display: grid; place-items: center; color: #fff; border: 1px solid var(--line); }
 .file-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .file-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-sub { font-size: 11.5px; color: var(--text-3); }

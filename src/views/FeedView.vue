@@ -1,62 +1,32 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '@/stores/app'
+import { useVideoStore } from '@/video/stores/video'
 import { useToast } from '@/composables/useToast'
-import { useImageUrl } from '@/composables/useImageUrl'
-import { getFeedReason } from '@/services/recommender'
 import { buildPreloadPaths, getDeviceMemory } from '@/composables/useFeedPreload'
+import { useFeedController } from '@/composables/useFeedController'
+import { isVideoFeedKey, videoFeedKey, videoIdFromFeedKey } from '@/services/media/feedKeys'
 import CaptionOverlay from '@/components/CaptionOverlay.vue'
 import ImageDetailSheet from '@/components/ImageDetailSheet.vue'
 import PreloadImage from '@/components/PreloadImage.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import LikeHeart from '@/components/LikeHeart.vue'
 import HeartBurst from '@/components/HeartBurst.vue'
-import ZoomableImage from '@/components/ZoomableImage.vue'
+import MediaStage from '@/components/MediaStage.vue'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 import { useSideMenu } from '@/composables/useSideMenu'
 
 const store = useAppStore()
+const videoStore = useVideoStore()
 const { show } = useToast()
 const { openMenu } = useSideMenu()
 
-const activeId = ref(null)
-// 切图方向：驱动 300ms 切换动画（next 上滑进入，prev 下滑进入）
-const navDir = ref('next')
-// 每次切图递增：即使新一轮洗牌回到同一张图，也能触发缩放舞台复位
-const viewSeq = ref(0)
-function setActive(id) {
-  activeId.value = id
-  viewSeq.value++
-}
-const activeImage = computed(
-  () => store.images.find((i) => i.id === activeId.value) ?? null,
-)
-const activeTags = ref([])
-const activeTagObjects = computed(() =>
-  store.tags.filter((t) => activeTags.value.includes(t.id)),
-)
-// 全屏展示直接用 OPFS 中的原图，保证与原始清晰度一致；虚化背景用中图降低解码开销
-const activePath = computed(
-  () => activeImage.value?.fileHandle || activeImage.value?.thumbMedium || '',
-)
-const blurPath = computed(
-  () => activeImage.value?.thumbMedium || activeImage.value?.fileHandle || '',
-)
-const { url } = useImageUrl(activePath)
-const { url: blurUrl } = useImageUrl(blurPath)
-
-// 进度以当前刷图队列为准（检索跳转时队列是结果集，而非全库图片）
-const total = computed(() => store.bag?.source?.length || store.images.length)
-const position = computed(() => store.feed.indexOf(activeId.value ?? -1) + 1)
-const feedModeLabel = computed(() => (store.feedMode === 'personal' ? '个性推荐' : '随机刷图'))
-const enteredAt = ref(Date.now())
-
-// 图片全屏展示，文字与操作以轻量浮层贴在边缘；单击切换显隐，双击喜欢
+// 媒体全屏展示，文字与操作以轻量浮层贴在边缘；单击切换显隐，双击喜欢
 const chromeVisible = ref(true)
 const sheetOpen = ref(false)
 const sheetEdit = ref(false)
 const sheetFocus = ref('')
-// 详情弹层打开时阻止自动刷新，避免丢失正在编辑的配文
+// 详情弹层打开时暂停视频播放，同时阻止自动刷新避免丢失正在编辑的配文
 useCriticalTask('editing', () => sheetOpen.value)
 const bursts = ref([])
 let burstSeq = 0
@@ -65,39 +35,6 @@ let burstSeq = 0
 const HINT_KEY = 'flux.feed.hint.v3'
 const hintVisible = ref(false)
 let hintTimer = 0
-
-// 预加载：按设备内存与图片像素量自适应选择原图/中图，配合 PreloadImage 队列限制并发解码
-const imagesById = computed(() => new Map(store.images.map((img) => [img.id, img])))
-const preloadPaths = computed(() => {
-  if (!activeImage.value) return []
-  const idx = store.feed.indexOf(activeImage.value.id)
-  if (idx < 0) return []
-  return buildPreloadPaths({
-    activeIndex: idx,
-    feedIds: store.feed,
-    imagesById: imagesById.value,
-    deviceMemory: getDeviceMemory(),
-  })
-})
-
-let zoomSignal = false
-function onPhotoZoom() {
-  zoomSignal = true
-}
-const activeReason = computed(() =>
-  activeId.value != null && store.feedMode === 'personal' ? getFeedReason(activeId.value) : '',
-)
-
-let tagSeq = 0
-async function loadTags() {
-  const my = ++tagSeq
-  if (activeId.value == null) {
-    activeTags.value = []
-    return
-  }
-  const ids = await store.tagsForImage(activeId.value)
-  if (my === tagSeq) activeTags.value = ids
-}
 
 function dismissHint() {
   if (!hintVisible.value) return
@@ -118,63 +55,73 @@ function closeSheet() {
   sheetFocus.value = ''
 }
 
-const advancing = ref(false)
-async function advance() {
-  // 防止快速连按/连滑并发记录同一张图或跳过中间图片
-  if (advancing.value) return
-  advancing.value = true
-  try {
-    dismissHint()
-    closeSheet()
-    navDir.value = 'next'
-    const prevId = activeId.value
-    const zoomed = zoomSignal
-    const dwell = Date.now() - enteredAt.value
-    let next = store.nextImage()
-    if (next === undefined) {
-      show('已经刷完一轮，重新洗牌')
-      await store.resetFeed()
-      next = store.nextImage()
-      if (next === undefined) {
-        show('还没有图片，去「图库」页导入吧')
-        return
-      }
-    }
-    // 先切换画面，事件写入异步落盘，不阻塞切图手感
-    setActive(next)
-    zoomSignal = false
-    enteredAt.value = Date.now()
-    chromeVisible.value = true
-    loadTags()
-    if (prevId != null) {
-      store.recordEvent({
-        imageId: prevId,
-        type: dwell < 1000 ? 'skip' : 'view',
-        dwellMs: dwell,
-        zoomed,
-      }).catch(() => undefined)
-    }
-  } finally {
-    advancing.value = false
-  }
+// 刷图控制器（S7 抽取）：当前媒体解析、切图/回看、模式切换、pendingFeed 消费与事件上报
+const controller = useFeedController({
+  store,
+  videoStore,
+  show,
+  hooks: {
+    onBeforeSwitch: () => {
+      dismissHint()
+      closeSheet()
+    },
+    onSwitched: () => {
+      chromeVisible.value = true
+      loadTags()
+    },
+  },
+})
+const {
+  activeId,
+  navDir,
+  viewSeq,
+  activeMedia,
+  total,
+  position,
+  activeReason,
+  setActive,
+  onVideoProgress,
+  advance,
+  goBack,
+  onPhotoSwipe,
+  toggleMode,
+} = controller
+
+const activeTags = ref([])
+const activeTagObjects = computed(() =>
+  store.tags.filter((t) => activeTags.value.includes(t.id)),
+)
+const feedModeLabel = computed(() => (store.feedMode === 'personal' ? '个性推荐' : '随机刷图'))
+
+// 预加载：仅按图片路径预热，视频只展示封面不预读大文件
+const imagesById = computed(() => new Map(store.images.map((img) => [img.id, img])))
+const preloadPaths = computed(() => {
+  if (!activeMedia.value) return []
+  const idx = store.feed.indexOf(activeMedia.value.id)
+  if (idx < 0) return []
+  return buildPreloadPaths({
+    activeIndex: idx,
+    feedIds: store.feed,
+    imagesById: imagesById.value,
+    deviceMemory: getDeviceMemory(),
+  })
+})
+
+function onPhotoZoom() {
+  controller.markZoom()
 }
 
-async function goBack() {
-  if (advancing.value) return
-  dismissHint()
-  closeSheet()
-  const idx = store.feed.indexOf(activeId.value ?? -1)
-  if (idx > 0) {
-    navDir.value = 'prev'
-    const targetId = store.feed[idx - 1]
-    setActive(targetId)
-    zoomSignal = false
-    enteredAt.value = Date.now()
-    chromeVisible.value = true
-    loadTags()
-    // 回看上一张作为独立正向反馈信号
-    store.recordEvent({ imageId: targetId, type: 'revisit', dwellMs: 0 }).catch(() => undefined)
+let tagSeq = 0
+async function loadTags() {
+  const my = ++tagSeq
+  if (activeId.value == null) {
+    activeTags.value = []
+    return
   }
+  const ids = isVideoFeedKey(activeId.value)
+    ? await videoStore.tagsForVideo(videoIdFromFeedKey(activeId.value))
+    : await store.tagsForImage(activeId.value)
+  if (my === tagSeq) activeTags.value = ids
 }
 
 async function onKey(e) {
@@ -206,32 +153,33 @@ function onPhotoTap() {
 function onPhotoDoubleTap({ x, y }) {
   if (sheetOpen.value) return
   spawnBurst(x, y)
-  if (activeImage.value && !activeImage.value.isFavorite) toggleFav()
-}
-
-async function onPhotoSwipe(dir) {
-  if (sheetOpen.value) return
-  navDir.value = dir
-  if (dir === 'next') await advance()
-  else await goBack()
+  if (activeMedia.value && !activeMedia.value.isFavorite) toggleFav()
 }
 
 async function setTags(ids) {
   if (activeId.value == null) return
-  await store.setImageTags(activeId.value, ids)
+  if (isVideoFeedKey(activeId.value)) {
+    await videoStore.setVideoTags(videoIdFromFeedKey(activeId.value), ids)
+  } else {
+    await store.setImageTags(activeId.value, ids)
+  }
   activeTags.value = ids
 }
 
 async function confirmCaption(text) {
-  if (activeId.value == null) return
-  await store.confirmCaption(activeId.value, text)
+  const media = activeMedia.value
+  if (!media) return
+  if (media.mediaType === 'video') await videoStore.saveCaption(media.mediaId, text)
+  else await store.confirmCaption(media.id, text)
   show('配文已保存')
 }
 
 async function updateSource(url) {
-  if (activeId.value == null) return
+  const media = activeMedia.value
+  if (!media) return
   try {
-    await store.updateSource(activeId.value, url)
+    if (media.mediaType === 'video') await videoStore.saveSource(media.mediaId, url)
+    else await store.updateSource(media.id, url)
     show('来源已保存')
   } catch (e) {
     show(e instanceof Error ? e.message : '保存失败')
@@ -239,23 +187,14 @@ async function updateSource(url) {
 }
 
 async function toggleFav() {
-  if (!activeImage.value) return
+  const media = activeMedia.value
+  if (!media) return
   try {
-    await store.toggleFavorite(activeImage.value.id)
+    if (media.mediaType === 'video') await videoStore.toggleFavorite(media.mediaId)
+    else await store.toggleFavorite(media.id)
   } catch (e) {
     show(e instanceof Error ? e.message : '操作失败')
   }
-}
-
-async function toggleMode() {
-  await store.resetFeed(store.feedMode === 'random' ? 'personal' : 'random')
-  navDir.value = 'next'
-  zoomSignal = false
-  setActive(store.nextImage() ?? null)
-  closeSheet()
-  enteredAt.value = Date.now()
-  await loadTags()
-  show(store.feedMode === 'random' ? '随机模式' : '个性模式')
 }
 
 onMounted(async () => {
@@ -265,10 +204,15 @@ onMounted(async () => {
   } catch {
     /* 初始化错误由 App 统一提示 */
   }
-  const pending = store.consumePendingFeed()
-  if (pending !== null) {
-    setActive(pending)
-  } else {
+  try {
+    await videoStore.initialize()
+    await videoStore.loadVideos()
+  } catch {
+    /* 视频库不可用时仍可刷图片 */
+  }
+  store.syncExternalFeedKeys(videoStore.videos.map((v) => videoFeedKey(v.id)))
+  const fromPending = controller.initFromPendingOrFeed()
+  if (!fromPending) {
     await store.resetFeed(store.feedMode)
     setActive(store.nextImage() ?? null)
   }
@@ -282,20 +226,23 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   window.clearTimeout(hintTimer)
 })
-watch(() => store.images.length, async () => {
-  if (activeId.value == null && store.images.length) {
-    await store.resetFeed()
-    setActive(store.nextImage() ?? null)
-    await loadTags()
-  }
-})
+watch(
+  [() => store.images.length, () => videoStore.videos.length],
+  async () => {
+    if (activeId.value == null && (store.images.length || videoStore.videos.length)) {
+      await store.resetFeed()
+      setActive(store.nextImage() ?? null)
+      await loadTags()
+    }
+  },
+)
 </script>
 
 <template>
   <div class="feed">
-    <!-- 空图库 / 加载中也要保留二级菜单入口（有图时使用顶部浮层内的菜单按钮） -->
+    <!-- 空图库 / 加载中也要保留二级菜单入口（有内容时使用顶部浮层内的菜单按钮） -->
     <button
-      v-if="!activeImage"
+      v-if="!activeMedia"
       class="menu-btn empty-menu-btn"
       type="button"
       aria-label="打开菜单"
@@ -304,24 +251,21 @@ watch(() => store.images.length, async () => {
       <AppIcon name="menu" :size="19" />
     </button>
 
-    <template v-if="activeImage">
-      <!-- 同图虚化层铺底：图片按 contain 完整展示，两侧留白不再空洞 -->
-      <img v-if="blurUrl" :src="blurUrl" class="photo-blur" alt="" aria-hidden="true" draggable="false" />
-      <!-- 原图直出 + 缩放舞台：双指捏合 / 滚轮缩放 0.5x-10x、拖拽平移、边界回弹 -->
-      <ZoomableImage
-        v-if="url"
-        :src="url"
-        :alt="activeImage.caption || activeImage.originalName"
-        :aspect="activeImage.width && activeImage.height ? activeImage.width / activeImage.height : 0"
-        :reset-key="`${activeImage.id}-${viewSeq}`"
+    <template v-if="activeMedia">
+      <!-- 媒体舞台：按媒体类型解析图片/视频渲染器，图片保持原缩放舞台行为 -->
+      <MediaStage
+        :media="activeMedia"
+        :active="!sheetOpen"
+        :reset-key="`${activeMedia.id}-${viewSeq}`"
         :switch-direction="navDir"
-        swipe-enabled
-        double-tap-action="like"
+        :swipe-enabled="!sheetOpen"
         :tap-delay="260"
+        :chrome-visible="chromeVisible"
         @tap="onPhotoTap"
         @double-tap="onPhotoDoubleTap"
         @swipe="onPhotoSwipe"
         @zoom="onPhotoZoom"
+        @progress="onVideoProgress"
       />
 
       <!-- 顶部：二级菜单、模式与进度，轻量浮层 -->
@@ -340,12 +284,12 @@ watch(() => store.images.length, async () => {
         ></i>
       </div>
 
-      <!-- 底部渐变与左下角信息（均为悬浮层，不占用图片展示高度） -->
+      <!-- 底部渐变与左下角信息（均为悬浮层，不占用媒体展示高度） -->
       <div class="scrim" :class="{ hidden: !chromeVisible }"></div>
 
       <CaptionOverlay
         v-show="chromeVisible"
-        :image="activeImage"
+        :image="activeMedia"
         :tags="activeTagObjects"
         @expand="openSheet(false)"
       />
@@ -353,11 +297,11 @@ watch(() => store.images.length, async () => {
       <div v-show="chromeVisible" class="rail">
         <LikeHeart
           class="rail-btn"
-          :class="{ on: activeImage.isFavorite }"
-          :active="!!activeImage.isFavorite"
+          :class="{ on: activeMedia.isFavorite }"
+          :active="!!activeMedia.isFavorite"
           :size="20"
-          :title="activeImage.isFavorite ? '取消喜欢' : '喜欢'"
-          :aria-label="activeImage.isFavorite ? '取消喜欢' : '喜欢'"
+          :title="activeMedia.isFavorite ? '取消喜欢' : '喜欢'"
+          :aria-label="activeMedia.isFavorite ? '取消喜欢' : '喜欢'"
           @toggle="toggleFav"
         />
         <button class="rail-btn" title="标签" aria-label="标签" @click.stop="openSheet(false, 'tags')">
@@ -366,7 +310,7 @@ watch(() => store.images.length, async () => {
         <button class="rail-btn" title="编辑配文" aria-label="编辑配文" @click.stop="openSheet(true, 'caption')">
           <AppIcon name="sliders" :size="18" />
         </button>
-        <button class="rail-btn" title="下一张" aria-label="下一张" @click.stop="advance">
+        <button class="rail-btn" title="下一项" aria-label="下一项" @click.stop="advance">
           <AppIcon name="chevronDown" :size="20" />
         </button>
       </div>
@@ -374,7 +318,7 @@ watch(() => store.images.length, async () => {
       <Transition name="hint">
         <div v-if="hintVisible" class="hint" @click="dismissHint">
           <AppIcon name="arrowUp" :size="16" />
-          上滑切换 · 双击喜欢 · 双指/滚轮缩放
+          上滑切换 · 双击喜欢 · 视频左右拖动调进度
         </div>
       </Transition>
 
@@ -384,7 +328,7 @@ watch(() => store.images.length, async () => {
 
       <ImageDetailSheet
         v-if="sheetOpen"
-        :image="activeImage"
+        :image="activeMedia"
         :tag-ids="activeTags"
         :all-tags="store.tags"
         :start-editing="sheetEdit"
@@ -398,17 +342,18 @@ watch(() => store.images.length, async () => {
       />
     </template>
 
-    <div v-else-if="!store.initialized" class="empty">
+    <div v-else-if="!store.initialized || !videoStore.initialized" class="empty">
       <span class="spinner"><AppIcon name="spinner" :size="30" /></span>
       <p class="empty-title">正在准备图库…</p>
     </div>
 
     <div v-else class="empty">
       <div class="empty-logo">流影 Flux</div>
-      <p class="empty-title">还没有图片</p>
-      <p class="empty-desc">导入本地图片开始刷图，或在「发现」里逛一圈</p>
-      <div class="row">
+      <p class="empty-title">还没有内容</p>
+      <p class="empty-desc">导入本地图片或视频开始刷图，或在「发现」里逛一圈</p>
+      <div class="row empty-actions">
         <button class="btn" @click="$router.push('/library')">导入图片</button>
+        <button class="btn ghost" @click="$router.push('/videos')">导入视频</button>
         <button class="btn ghost" @click="$router.push('/gallery')">去发现</button>
       </div>
     </div>
@@ -423,17 +368,6 @@ watch(() => store.images.length, async () => {
   overflow: hidden;
   user-select: none;
   touch-action: manipulation;
-}
-.photo-blur {
-  position: absolute;
-  inset: -24px;
-  width: calc(100% + 48px);
-  height: calc(100% + 48px);
-  object-fit: cover;
-  filter: blur(28px) brightness(0.42) saturate(1.15);
-  transform: scale(1.04);
-  opacity: 0.9;
-  pointer-events: none;
 }
 
 .chrome-top {
@@ -571,6 +505,7 @@ watch(() => store.images.length, async () => {
   text-align: center;
   padding: 24px 24px calc(var(--tabbar-space) + 24px);
 }
+.empty-actions { flex-wrap: wrap; justify-content: center; }
 .empty-logo { font-size: 32px; font-weight: 800; letter-spacing: 3px; margin-bottom: 2px; }
 .empty-title { margin: 0; font-size: 15px; color: var(--text-2); }
 .empty-desc { margin: 0 0 8px; font-size: 13px; color: var(--text-3); max-width: 280px; line-height: 1.6; }

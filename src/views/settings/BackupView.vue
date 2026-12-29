@@ -1,14 +1,18 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 import { usePageBack } from '@/composables/usePageBack'
 import { downloadBackup, restoreBackup } from '@/services/backup'
+import { BACKUP_SCOPE_LIST, DEFAULT_BACKUP_SCOPE, resolveBackupScope } from '@/services/backupScope'
+import { useVideoStore } from '@/video/stores/video'
+import { formatBytes } from '@/video/media/videoMedia'
 import AppIcon from '@/components/AppIcon.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
 const store = useAppStore()
+const videoStore = useVideoStore()
 const { show } = useToast()
 const goBack = usePageBack('/settings')
 
@@ -19,6 +23,10 @@ const exporting = ref(false)
 const backupCancel = ref(false)
 const confirmRestoreOpen = ref(false)
 const pendingRestoreFile = ref(null)
+// 导出范围由 BackupScope 策略表驱动：metadata 仅元数据 | images 元数据+图片 | all 元数据+图片+视频文件
+const scope = ref(DEFAULT_BACKUP_SCOPE)
+const SCOPES = BACKUP_SCOPE_LIST
+const scopeDesc = computed(() => resolveBackupScope(scope.value).description)
 
 // 备份/恢复期间阻止自动刷新
 useCriticalTask('restoring', () => backupBusy.value)
@@ -33,14 +41,20 @@ function phaseText(p) {
   return ''
 }
 
-async function doExport(includeFiles = true) {
+async function doExport() {
+  const resolved = resolveBackupScope(scope.value)
+  const includeVideos = resolved.includeVideos
   backupBusy.value = true
   exporting.value = true
   backupCancel.value = false
-  backupProgress.value = includeFiles ? '准备导出…' : '准备导出元数据…'
+  backupProgress.value = resolved.includeFiles
+    ? includeVideos
+      ? '准备导出（含视频文件）…'
+      : '准备导出…'
+    : '准备导出元数据…'
   try {
     const res = await downloadBackup({
-      includeFiles,
+      scope: scope.value,
       shouldCancel: () => backupCancel.value,
       onProgress: (p) => {
         backupProgress.value = phaseText(p)
@@ -48,7 +62,14 @@ async function doExport(includeFiles = true) {
     })
     const mb = (res.size / 1024 / 1024).toFixed(2)
     const skipped = res.skipped?.length ? `，跳过 ${res.skipped.length} 个缺失文件` : ''
-    show(`已导出 ${mb} MB${skipped}`)
+    const videoNote = includeVideos
+      ? res.counts?.videoFiles
+        ? `，含 ${res.counts.videoFiles} 个视频文件`
+        : ''
+      : res.counts?.videos
+        ? `，含 ${res.counts.videos} 个视频元数据（不含视频文件）`
+        : ''
+    show(`已导出 ${mb} MB${videoNote}${skipped}`)
   } catch (e) {
     if (e?.code === 'BACKUP_CANCELLED') show('已取消导出')
     else show(e instanceof Error ? e.message : '导出失败')
@@ -94,10 +115,12 @@ async function confirmRestore() {
         backupProgress.value = phaseText(p)
       },
     })
-    // 恢复后的统一重载：刷新列表、重建索引、重置刷队并后台升级旧派生图
+    // 恢复后的统一重载：刷新图片/视频列表、重建索引、重置刷队并后台升级旧派生图
     await store.reloadAfterRestore()
-    const tip = r.metadataOnly ? '（仅元数据，不含图片文件）' : ''
-    show(`已恢复 ${r.images} 张图片${tip}`)
+    await videoStore.loadVideos().catch(() => undefined)
+    const tip = r.metadataOnly ? '（仅元数据，不含文件）' : ''
+    const videoTip = r.videos ? `、${r.videos} 个视频${r.videoFilesRestored ? `（含 ${r.videoFilesRestored} 个视频文件）` : ''}` : ''
+    show(`已恢复 ${r.images} 张图片${videoTip}${tip}`)
   } catch (err) {
     show(err instanceof Error ? err.message : '恢复失败')
   } finally {
@@ -111,6 +134,12 @@ onMounted(async () => {
     await store.initialize()
   } catch {
     /* 初始化错误由 App 统一提示 */
+  }
+  try {
+    await videoStore.initialize()
+    await videoStore.loadVideos()
+  } catch {
+    /* 视频库不可用时仍可正常备份图片 */
   }
 })
 </script>
@@ -136,16 +165,32 @@ onMounted(async () => {
       </div>
       <p class="muted small">
         数据只存于当前浏览器，清理浏览器数据会丢失。导出为 <code>.fluxbackup</code> 二进制包（清单 + 原始文件，
-        不转 base64），包含全部图片与元数据；也可仅导出元数据。旧版 <code>.json</code> 备份仍可恢复。
+        不转 base64）；默认备份包含元数据与图片，<b>不包含视频原文件</b>，可按需选择包含视频的完整范围。
+        旧版 <code>.json</code> 备份仍可恢复。
+      </p>
+      <div class="sheet-label" style="margin-top: 12px">导出范围</div>
+      <div class="chips backup-scope" role="group" aria-label="导出范围">
+        <button
+          v-for="s in SCOPES"
+          :key="s.key"
+          class="chip"
+          :class="{ on: scope === s.key }"
+          type="button"
+          :disabled="backupBusy"
+          @click="scope = s.key"
+        >
+          {{ s.label }}
+        </button>
+      </div>
+      <p class="muted small scope-desc">{{ scopeDesc }}</p>
+      <p v-if="scope === 'all' && videoStore.videos.length" class="warn-line">
+        将包含 {{ videoStore.videos.length }} 个视频（约 {{ formatBytes(videoStore.totalBytes) }}），
+        备份体积可能较大，导出期间请保持页面在前台并预留足够磁盘空间。
       </p>
       <div class="row wrap" style="margin-top: 12px">
-        <button class="btn" type="button" :disabled="backupBusy" @click="doExport(true)">
+        <button class="btn" type="button" :disabled="backupBusy" @click="doExport">
           <AppIcon name="download" :size="16" />
-          导出备份（含图片）
-        </button>
-        <button class="btn ghost" type="button" :disabled="backupBusy" @click="doExport(false)">
-          <AppIcon name="download" :size="16" />
-          仅导出元数据
+          导出备份
         </button>
         <button class="btn ghost" type="button" :disabled="backupBusy" @click="pickRestore">
           <AppIcon name="upload" :size="16" />
@@ -164,14 +209,14 @@ onMounted(async () => {
         {{ backupProgress }}
       </p>
       <p class="muted small" style="margin-top: 10px">
-        恢复会先校验文件完整性，再清空当前图库并整体替换；仅元数据备份不含图片文件，需本机已有对应文件。
+        恢复会先校验文件完整性，再清空当前图库并整体替换；若备份包含视频则同时替换视频库。仅元数据备份不含文件，需本机已有对应文件。
       </p>
     </div>
 
     <ConfirmDialog
       :open="confirmRestoreOpen"
       title="恢复备份"
-      message="恢复会清空并替换当前图库数据（图片、标签、事件与设置），确定继续？"
+      message="恢复会清空并替换当前图库数据（图片、标签、事件与设置；若备份包含视频则同时替换视频库），确定继续？"
       confirm-text="确定恢复"
       danger
       @confirm="confirmRestore"
@@ -192,4 +237,16 @@ onMounted(async () => {
 }
 .card-title .app-icon { color: var(--text-3); }
 .small { font-size: 12px; }
+.scope-desc { margin: 8px 0 0; line-height: 1.6; }
+.warn-line {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 176, 32, 0.1);
+  border: 1px solid rgba(255, 176, 32, 0.32);
+  color: #ffcf7a;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.chip:disabled { opacity: 0.55; }
 </style>

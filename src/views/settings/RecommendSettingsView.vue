@@ -6,6 +6,9 @@ import { usePageBack } from '@/composables/usePageBack'
 import { computeBrowseInsights } from '@/services/insights'
 import {
   DEFAULTS,
+  PARAM_DEFS,
+  PARAM_UI_GROUPS,
+  formatParamValue,
   getRecSettings,
   resetRecSettings,
   saveRecSetting,
@@ -22,29 +25,28 @@ const showAdvancedRec = ref(false)
 const insights = ref(null)
 const insightsLoading = ref(false)
 
-const recBasic = [
-  { key: 'epsilon', label: '探索率', min: 0, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%`, hint: '越高越随机，越低越集中在高分图片' },
-  { key: 'wFreshness', label: '新图权重', min: 0, max: 2, step: 0.1, format: (v) => v.toFixed(1), hint: '新导入图片加权' },
-  { key: 'wRecent', label: '冷却权重', min: 0, max: 2, step: 0.1, format: (v) => v.toFixed(1), hint: '近期看过/看少的图片降权' },
-  { key: 'recentBase', label: '刚看过的保底降权', min: 0, max: 1, step: 0.05, format: (v) => v.toFixed(2), hint: '24 小时内刚看过的图片只看一次也会降权' },
-  { key: 'maxConsecutiveTag', label: '连续同标签上限', min: 1, max: 10, step: 1, format: (v) => `${v} 张`, hint: '有替代候选时避免连续超过该数量' },
-  { key: 'halfLifeDays', label: '偏好半衰期', min: 1, max: 30, step: 1, format: (v) => `${v} 天`, hint: '越久前的行为影响越小' },
-]
-const recAdvanced = [
-  { key: 'wColor', label: '主色相似权重', min: 0, max: 2, step: 0.05, format: (v) => v.toFixed(2), hint: '与近期喜欢图片的主色接近程度' },
-  { key: 'wCaption', label: '配文相似权重', min: 0, max: 2, step: 0.05, format: (v) => v.toFixed(2), hint: '与近期喜欢图片的已确认配文相似度' },
-  { key: 'wAffinity', label: '标签亲和度权重', min: 0, max: 2, step: 0.1, format: (v) => v.toFixed(1), hint: '长期标签偏好权重' },
-  { key: 'wContent', label: '近期喜欢标签权重', min: 0, max: 2, step: 0.1, format: (v) => v.toFixed(1), hint: '与最近喜欢图片的标签相似度' },
-  { key: 'maxConsecutiveTone', label: '连续同明暗上限', min: 2, max: 12, step: 1, format: (v) => `${v} 张`, hint: '避免长时间连续过暗/过亮' },
-  { key: 'topK', label: '候选池大小', min: 1, max: 30, step: 1, format: (v) => `${v} 张`, hint: '利用分支参与 Softmax 抽样的候选数' },
-  { key: 'temperature', label: '采样温度', min: 0.1, max: 2, step: 0.05, format: (v) => v.toFixed(2), hint: '越高随机性越强' },
-  { key: 'cooldownWindow', label: '冷却窗口', min: 1, max: 100, step: 1, format: (v) => `${v} 次`, hint: '浏览次数归一化窗口' },
-]
+// 设置页滑块由推荐参数注册表（PARAM_DEFS / PARAM_UI_GROUPS）生成，新增参数无需改视图代码
+const paramDefs = new Map(PARAM_DEFS.map((def) => [def.key, def]))
+function toUiParam(key) {
+  const def = paramDefs.get(key)
+  return {
+    key: def.key,
+    label: def.label,
+    min: def.min,
+    max: def.max,
+    step: def.step,
+    format: (value) => formatParamValue(def, value),
+    hint: def.hint,
+  }
+}
+const recBasic = PARAM_UI_GROUPS.basic.map(toUiParam)
+const recAdvanced = PARAM_UI_GROUPS.advanced.map(toUiParam)
 
 const round = computed(() => {
   const m = store.roundMetrics
   const viewed = m.viewed || 0
   const skipped = m.skipped || 0
+  const videoPlays = m.videoPlays || 0
   return {
     viewed,
     valid: m.valid || 0,
@@ -53,6 +55,8 @@ const round = computed(() => {
     fastSkipRate: viewed ? skipped / viewed : 0,
     sameTagRate: m.pairs ? m.sameTagPairs / m.pairs : 0,
     pairs: m.pairs || 0,
+    videoPlays,
+    videoCompleteRate: videoPlays ? (m.videoCompletes || 0) / videoPlays : 0,
     hasData: viewed > 0,
   }
 })
@@ -214,8 +218,10 @@ onMounted(refresh)
         <div><b>{{ fmtDwell(round.avgDwell) }}</b><span>平均停留</span></div>
         <div><b>{{ pct(round.fastSkipRate) }}</b><span>快速划走</span></div>
         <div><b>{{ round.pairs ? pct(round.sameTagRate) : '—' }}</b><span>同类连续</span></div>
-        <div><b>{{ round.viewed }}</b><span>已看张数</span></div>
+        <div><b>{{ round.viewed }}</b><span>已看项数</span></div>
         <div><b>{{ round.skipped }}</b><span>快速划过</span></div>
+        <div v-if="round.videoPlays"><b>{{ pct(round.videoCompleteRate) }}</b><span>视频完播率</span></div>
+        <div v-if="round.videoPlays"><b>{{ round.videoPlays }}</b><span>视频播放</span></div>
       </div>
       <p v-else class="muted small">还没有本轮浏览数据，去刷几张图后再回来看看。</p>
 
@@ -232,6 +238,11 @@ onMounted(refresh)
         <div><b>{{ insights.pairs ? pct(insights.sameTagRate) : '—' }}</b><span>同类连续</span></div>
         <div><b>{{ insights.sampleSize }}</b><span>有效样本</span></div>
         <div><b>{{ insights.fastSkips }}</b><span>快划次数</span></div>
+        <template v-if="insights.videoPlays">
+          <div><b>{{ pct(insights.videoCompleteRate) }}</b><span>视频完播率</span></div>
+          <div><b>{{ insights.videoPlays }}</b><span>视频播放</span></div>
+          <div><b>{{ fmtDwell(insights.avgVideoPlayMs) }}</b><span>视频平均播放</span></div>
+        </template>
       </div>
       <p v-else class="muted small">
         {{ insightsLoading ? '正在统计近期浏览…' : '最近 7 天还没有浏览记录。' }}

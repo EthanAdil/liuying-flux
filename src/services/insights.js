@@ -1,6 +1,8 @@
 import { eventRepo } from '../repositories/eventRepo'
 import { mediaRepo } from '../repositories/mediaRepo'
 import { tagRepo } from '../repositories/tagRepo'
+import { videoRepo } from '../video/services/videoRepo'
+import { videoFeedKey } from './media/feedKeys'
 
 export const INSIGHTS_DAYS = 7
 
@@ -8,16 +10,21 @@ export const INSIGHTS_DAYS = 7
  * 计算最近 N 天的浏览体感指标（不读取全量事件，只按 createdAt 索引读取窗口内记录）：
  * - 有效浏览张数、平均停留、快速划走比例
  * - 同类连续率：相邻两条浏览事件共享至少一个标签的比例
- * 已删除（回收站）图片的事件不计入。
+ * - 视频播放数、完播率与平均播放时长（mediaType='video' 的 view/skip 事件）
+ * 已删除（回收站）图片/视频的事件不计入。
  */
 export async function computeBrowseInsights({ days = INSIGHTS_DAYS, now = Date.now() } = {}) {
   const since = now - days * 86400000
-  const [events, images, rels] = await Promise.all([
+  const [events, images, rels, videos] = await Promise.all([
     eventRepo.eventsSince(since),
     mediaRepo.allImages(),
     tagRepo.allImageTags(),
+    videoRepo.allVideos().catch(() => []),
   ])
   const liveIds = new Set(images.filter((img) => !img.isDeleted).map((img) => img.id))
+  for (const video of videos) {
+    if (video && !video.isDeleted) liveIds.add(videoFeedKey(video.id))
+  }
   const tagsByImage = new Map()
   for (const rel of rels) {
     if (!tagsByImage.has(rel.imageId)) tagsByImage.set(rel.imageId, [])
@@ -35,6 +42,9 @@ export async function computeBrowseInsights({ days = INSIGHTS_DAYS, now = Date.n
   let sameTagPairs = 0
   let pairs = 0
   let prevTags = null
+  let videoPlays = 0
+  let videoCompletes = 0
+  let videoPlayMsSum = 0
 
   for (const ev of ordered) {
     if (ev.type === 'skip') {
@@ -46,6 +56,13 @@ export async function computeBrowseInsights({ days = INSIGHTS_DAYS, now = Date.n
     if (typeof ev.dwellMs === 'number' && Number.isFinite(ev.dwellMs)) {
       dwellSum += ev.dwellMs
       dwellCount++
+    }
+    if (ev.mediaType === 'video') {
+      videoPlays++
+      if (ev.completed) videoCompletes++
+      videoPlayMsSum += Number.isFinite(Number(ev.playMs))
+        ? Number(ev.playMs)
+        : Number(ev.dwellMs) || 0
     }
     const tags = tagsByImage.get(ev.imageId) || []
     if (prevTags !== null) {
@@ -65,6 +82,10 @@ export async function computeBrowseInsights({ days = INSIGHTS_DAYS, now = Date.n
     avgDwellMs: dwellCount ? dwellSum / dwellCount : 0,
     sameTagRate: pairs ? sameTagPairs / pairs : 0,
     pairs,
+    videoPlays,
+    videoCompletes,
+    videoCompleteRate: videoPlays ? videoCompletes / videoPlays : 0,
+    avgVideoPlayMs: videoPlays ? videoPlayMsSum / videoPlays : 0,
   }
 }
 
