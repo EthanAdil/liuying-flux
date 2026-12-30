@@ -218,6 +218,7 @@ export const useAppStore = defineStore('app', () => {
     softDeleteMany: media.softDeleteMany,
     restoreImage: media.restoreImage,
     purgeImage: media.purgeImage,
+    purgeMany: media.purgeMany,
     updateSource: media.updateSource,
     setImageTags: media.setImageTags,
     tagsForImage: media.tagsForImage,

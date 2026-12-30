@@ -1,5 +1,5 @@
 // 图库批量选择 composable（S7 视图逻辑抽取）：选择模式、收藏/标签/删除批量操作。
-// 批量选择仅作用于图片（视频管理在视频详情页完成），避免把 v:<id> 键传入图片批量写事务。
+// 图库仅包含图片；保留视频键防御过滤，避免 video 键误入图片批量写事务。
 
 import { computed, ref } from 'vue'
 import { isVideoFeedKey } from '@/services/media/feedKeys'

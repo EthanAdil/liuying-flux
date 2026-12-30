@@ -104,26 +104,41 @@ export function createMediaDomain({ maybeRefreshFeed, syncBag } = {}) {
   }
 
   /**
-   * 彻底删除：先单事务移除元数据/标签关联/浏览事件，再清理 OPFS 文件（失败留给孤儿回收）。
+   * 彻底删除（单张或批量）：先逐条单事务移除元数据/标签关联/浏览事件，再一次清理 OPFS 文件
+   * 与刷新列表，避免批量操作时反复重载造成界面闪烁。
    * 重复导入的图片共享同一份内容寻址文件，仅删除不再被任何记录引用的路径。
    */
-  async function purgeImage(id) {
-    const img = await db.getImage(id)
-    if (!img) return
+  async function purgeMany(ids) {
+    const list = Array.from(new Set(ids || []))
+    if (!list.length) return 0
     return withWriteLock(WRITE_LOCKS.MEDIA_BATCH, async () => {
-      await db.deleteImageCompletely(id)
+      const removed = []
+      for (const id of list) {
+        const img = await db.getImage(id)
+        if (!img) continue
+        await db.deleteImageCompletely(id)
+        removed.push(img)
+      }
+      if (!removed.length) return 0
       const remaining = await db.allImages()
       const referenced = new Set()
       for (const row of remaining) {
         for (const path of assetPathsOf(row)) referenced.add(path)
       }
-      for (const path of assetPathsOf(img)) {
-        if (!referenced.has(path)) await deleteFile(path)
+      for (const img of removed) {
+        for (const path of assetPathsOf(img)) {
+          if (!referenced.has(path)) await deleteFile(path)
+        }
+        await updateIndex({ ...img, isDeleted: 1 })
       }
-      await updateIndex({ ...img, isDeleted: 1 })
       await Promise.all([loadImages(), loadTrash()])
       await syncBag?.()
+      return removed.length
     })
+  }
+
+  function purgeImage(id) {
+    return purgeMany([id])
   }
 
   /** 批量收藏 / 取消收藏：乐观更新 + 单事务写入，并与单张收藏串行化避免乱序 */
@@ -203,6 +218,7 @@ export function createMediaDomain({ maybeRefreshFeed, syncBag } = {}) {
     softDeleteMany,
     restoreImage,
     purgeImage,
+    purgeMany,
     updateSource,
     setImageTags,
     tagsForImage,

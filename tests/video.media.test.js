@@ -115,7 +115,7 @@ describe('视频格式识别与预检工具', () => {
     expect(posterSeekMs(10000)).toBe(1000)
     expect(posterSeekMs(0)).toBe(0)
     expect(posterSeekMs(500)).toBeLessThanOrEqual(400)
-    expect(fitPosterSize(3840, 2160)).toEqual({ width: 1280, height: 720, scale: 1280 / 3840 })
+    expect(fitPosterSize(3840, 2160)).toEqual({ width: 2160, height: 1215, scale: 2160 / 3840 })
     expect(fitPosterSize(640, 480)).toEqual({ width: 640, height: 480, scale: 1 })
     expect(fitPosterSize(0, 0)).toEqual({ width: 0, height: 0, scale: 1 })
   })

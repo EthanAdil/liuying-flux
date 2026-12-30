@@ -277,6 +277,50 @@ function openSource(p) {
   window.open(p.sourceUrl, '_blank', 'noopener')
 }
 
+const SAVE_EXT = {
+  'image/webp': '.webp',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/gif': '.gif',
+  'image/avif': '.avif',
+}
+
+function saveFileName(p, blob) {
+  const ext =
+    SAVE_EXT[(blob?.type || '').toLowerCase()] ||
+    (/\.(webp|jpe?g|png|gif|avif)(?:$|\?)/i.exec(p.imageUrl || '')?.[1] || 'webp').toLowerCase()
+  const suffix = String(p.author || '').replace(/[^\w\u4e00-\u9fff-]+/g, '').slice(0, 24)
+  return `flux-${p.id || 'photo'}${suffix ? '-' + suffix : ''}${ext.startsWith('.') ? ext : '.' + ext}`
+}
+
+/** 保存发现图库图片：外链允许 CORS 时一键下载，否则降级新标签页打开原图由系统保存 */
+async function savePhoto(p) {
+  if (!p?.imageUrl) return
+  const fallback = () => {
+    window.open(p.imageUrl, '_blank', 'noopener,noreferrer')
+    show('已打开原图，请长按或右键「另存为」保存')
+  }
+  try {
+    const res = await fetch(p.imageUrl, { mode: 'cors', referrerPolicy: 'no-referrer' })
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const blob = await res.blob()
+    if (!blob || !blob.size) throw new Error('空图片')
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = saveFileName(p, blob)
+    a.rel = 'noopener'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000)
+    show('已保存图片')
+  } catch {
+    fallback()
+  }
+}
+
 // 单击显隐浮层；1x 下上下滑动切图（缩放后由图片舞台接管为平移）
 function onStageTap() {
   if (view.value !== 'full' || showFilter.value || lightbox.value) return
@@ -439,6 +483,9 @@ onBeforeUnmount(() => {
           <button class="icon-btn" title="看大图" aria-label="看大图" @click="lightbox = current">
             <AppIcon name="eye" :size="18" />
           </button>
+          <button class="icon-btn" title="保存图片" aria-label="保存图片" @click="savePhoto(current)">
+            <AppIcon name="download" :size="18" />
+          </button>
           <button class="icon-btn" title="查看来源" aria-label="查看来源" @click="openSource(current)">
             <AppIcon name="external" :size="18" />
           </button>
@@ -586,7 +633,12 @@ onBeforeUnmount(() => {
         <div class="chips">
           <span v-for="t in lightbox.tags" :key="t" class="chip">#{{ t }}</span>
         </div>
-        <button class="btn" @click="openSource(lightbox)">查看来源</button>
+        <div class="lb-actions">
+          <button class="btn" @click="savePhoto(lightbox)">
+            <AppIcon name="download" :size="15" /> 保存图片
+          </button>
+          <button class="btn ghost" @click="openSource(lightbox)">查看来源</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1065,11 +1117,13 @@ onBeforeUnmount(() => {
   font-size: var(--bottom-font-xs);
   line-height: 1.35;
 }
+.lb-actions { display: flex; gap: 8px; }
 .lb-meta .btn {
   min-height: 44px;
   padding: 0 16px;
   font-size: var(--bottom-font-btn);
 }
+.lb-actions .btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .slide-enter-active, .slide-leave-active { transition: transform 0.2s ease, opacity 0.2s ease; }
 .slide-enter-from, .slide-leave-to { transform: translateY(100%); opacity: 0; }
 

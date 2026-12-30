@@ -19,10 +19,10 @@ export const SOFT_LIMIT_STORAGE_KEY = 'flux.video.softLimitBytes'
 /** 导入前至少保留的浏览器可用空间 */
 export const MIN_FREE_BYTES = 30 * 1024 * 1024
 
-/** 封面抓帧：约 10% 时长处取帧，长边最大 1280，WebP 质量 0.82 */
+/** 封面抓帧：约 10% 时长处取帧，长边最大 2160（4K 内不缩尺寸），WebP 质量 0.94 */
 export const POSTER_SEEK_RATIO = 0.1
-export const POSTER_MAX_EDGE = 1280
-export const POSTER_QUALITY = 0.82
+export const POSTER_MAX_EDGE = 2160
+export const POSTER_QUALITY = 0.94
 export const PROBE_TIMEOUT_MS = 15000
 
 /** 文件选择器约束：主入口 video/*（移动端直达视频选择器），文件入口显式限定扩展名 */

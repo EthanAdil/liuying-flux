@@ -3,8 +3,9 @@
 
 export const TRANSCODE_PRESETS = [
   { key: '480', label: '480p', maxEdge: 480, hint: '更省空间' },
-  { key: '720', label: '720p', maxEdge: 720, hint: '推荐平衡' },
-  { key: '1080', label: '1080p', maxEdge: 1080, hint: '更清晰' },
+  { key: '720', label: '720p', maxEdge: 720, hint: '轻量清晰' },
+  { key: '1080', label: '1080p', maxEdge: 1080, hint: '高清' },
+  { key: 'original', label: '原分辨率', maxEdge: 4320, hint: '极清高码率' },
 ]
 
 const RECORDER_MIME_CANDIDATES = [
@@ -13,20 +14,20 @@ const RECORDER_MIME_CANDIDATES = [
   'video/webm',
 ]
 
-/** 按目标长边计算输出尺寸（偶数、不放大）与目标码率 */
-export function chooseTranscodeProfile({ width, height, maxEdge = 720 } = {}) {
+/** 按目标长边计算输出尺寸（偶数、不放大）与高质量目标码率 */
+export function chooseTranscodeProfile({ width, height, maxEdge = 4320 } = {}) {
   const srcW = Math.max(2, Math.round(Number(width) || 0))
   const srcH = Math.max(2, Math.round(Number(height) || 0))
-  const limit = Math.max(2, Number(maxEdge) || 720)
+  const limit = Math.max(2, Number(maxEdge) || 4320)
   const scale = Math.min(1, limit / Math.max(srcW, srcH))
   const even = (v) => Math.max(2, Math.round(v / 2) * 2)
   const targetW = even(srcW * scale)
   const targetH = even(srcH * scale)
-  // 目标码率约 1.2 bps/像素，钳制在 300kbps ~ 3Mbps，低于常见手机原片体积
+  // 目标码率约 4 bps/像素，钳制在 1.2Mbps ~ 16Mbps，优先保留细节与高运动画面
   const videoBitsPerSecond = Math.round(
-    Math.min(3_000_000, Math.max(300_000, targetW * targetH * 1.2)),
+    Math.min(16_000_000, Math.max(1_200_000, targetW * targetH * 4)),
   )
-  return { width: targetW, height: targetH, videoBitsPerSecond, audioBitsPerSecond: 128_000 }
+  return { width: targetW, height: targetH, videoBitsPerSecond, audioBitsPerSecond: 192_000 }
 }
 
 /** 选择浏览器支持的 WebM 录制编码（优先 VP9 + Opus，回退 VP8 / 裸 WebM） */
@@ -96,7 +97,7 @@ function waitVideoEvent(video, okEvent, errorEvent = 'error', timeoutMs = 15000)
  * 说明：采用实时录制（耗时约等于视频时长），期间需保持页面在前台；
  * 通过 Canvas 抽帧 + MediaElementSource 音频流写入 MediaRecorder，画面/声音不经过扬声器。
  */
-export async function transcodeVideoToWebm(file, { maxEdge = 720, onProgress, shouldCancel } = {}) {
+export async function transcodeVideoToWebm(file, { maxEdge = 4320, onProgress, shouldCancel } = {}) {
   if (!file) throw new Error('缺少视频文件')
   const support = transcodeSupport()
   if (!support.ok) throw new Error(support.reason)
@@ -142,7 +143,13 @@ export async function transcodeVideoToWebm(file, { maxEdge = 720, onProgress, sh
     streamDest = audioCtx.createMediaStreamDestination()
     sourceNode.connect(streamDest)
 
-    const videoStream = canvas.captureStream(30)
+    // 优先按画布实际绘制帧（跟随 rAF，最高可达屏幕刷新率）输出，避免固定 30fps 截断高帧率片源
+    let videoStream = canvas.captureStream(0)
+    let manualFrames = typeof videoStream.getVideoTracks()[0]?.requestFrame === 'function'
+    if (!manualFrames) {
+      videoStream.getTracks().forEach((track) => track.stop())
+      videoStream = canvas.captureStream(60)
+    }
     stream = new MediaStream([
       ...videoStream.getVideoTracks(),
       ...streamDest.stream.getAudioTracks(),
@@ -173,6 +180,7 @@ export async function transcodeVideoToWebm(file, { maxEdge = 720, onProgress, sh
       if (finished) return
       try {
         ctx.drawImage(video, 0, 0, profile.width, profile.height)
+        if (manualFrames) videoStream.getVideoTracks()[0]?.requestFrame?.()
       } catch {
         /* 个别帧尚未就绪时跳过 */
       }

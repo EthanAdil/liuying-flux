@@ -1,10 +1,13 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useAppStore } from '@/stores/app'
 import { useToast } from '@/composables/useToast'
 import { useDialogFocus } from '@/composables/useDialogFocus'
+import { useCriticalTask } from '@/composables/useCriticalTask'
 import { usePageBack } from '@/composables/usePageBack'
 import AppIcon from '@/components/AppIcon.vue'
+import LikeHeart from '@/components/LikeHeart.vue'
 import VideoImportSheet from '../components/VideoImportSheet.vue'
 import VideoIcon from '../components/VideoIcon.vue'
 import VideoTile from '../components/VideoTile.vue'
@@ -12,6 +15,7 @@ import { formatBytes } from '../media/videoMedia'
 import { useVideoStore } from '../stores/video'
 
 const store = useVideoStore()
+const appStore = useAppStore()
 const { show } = useToast()
 const router = useRouter()
 const goBack = usePageBack('/')
@@ -69,9 +73,162 @@ const emptyDesc = computed(() => {
 
 function setFilter(next) {
   filter.value = next
+  exitSelection()
+}
+
+// ---------- 批量管理 ----------
+const selecting = ref(false)
+const selectedIds = ref([])
+const selectedSet = computed(() => new Set(selectedIds.value))
+const allSelected = computed(
+  () =>
+    filtered.value.length > 0 && filtered.value.every((v) => selectedIds.value.includes(v.id)),
+)
+const batchAllFav = computed(() => {
+  const selected = store.videos.filter((v) => selectedSet.value.has(v.id))
+  return selected.length > 0 && selected.every((v) => v.isFavorite)
+})
+const confirmBatchDelete = ref(false)
+const confirmBatchPurge = ref(false)
+const confirmClearTrash = ref(false)
+const showBatchTags = ref(false)
+const batchTagIds = ref([])
+const batchSheetRef = ref(null)
+
+useDialogFocus(batchSheetRef, {
+  active: () => showBatchTags.value,
+  onClose: () => {
+    showBatchTags.value = false
+  },
+})
+useCriticalTask('video-selecting', () => selecting.value || showBatchTags.value)
+
+function toggleSelectMode() {
+  selecting.value = !selecting.value
+  selectedIds.value = []
+  confirmBatchDelete.value = false
+  confirmBatchPurge.value = false
+  confirmClearTrash.value = false
+}
+
+function exitSelection() {
+  selecting.value = false
+  selectedIds.value = []
+  showBatchTags.value = false
+  confirmBatchDelete.value = false
+  confirmBatchPurge.value = false
+  confirmClearTrash.value = false
+}
+
+function toggleSelect(id) {
+  selectedIds.value = selectedIds.value.includes(id)
+    ? selectedIds.value.filter((x) => x !== id)
+    : [...selectedIds.value, id]
+}
+
+function selectAll() {
+  selectedIds.value = allSelected.value ? [] : filtered.value.map((v) => v.id)
+}
+
+async function batchFavorite() {
+  if (!selectedIds.value.length) return
+  try {
+    await store.setFavoriteMany(selectedIds.value, !batchAllFav.value)
+    show(batchAllFav.value ? '已取消收藏' : '已收藏所选视频')
+  } catch (e) {
+    show(e instanceof Error ? e.message : '操作失败')
+  }
+}
+
+async function openBatchTags() {
+  if (!selectedIds.value.length) return
+  const sets = await Promise.all(selectedIds.value.map((id) => store.tagsForVideo(id)))
+  batchTagIds.value = sets.length
+    ? sets.reduce((acc, curr) => acc.filter((t) => curr.includes(t)))
+    : []
+  showBatchTags.value = true
+}
+
+async function toggleBatchTag(tagId) {
+  const add = !batchTagIds.value.includes(tagId)
+  try {
+    await store.applyTagMany(selectedIds.value, tagId, add)
+    batchTagIds.value = add
+      ? [...batchTagIds.value, tagId]
+      : batchTagIds.value.filter((t) => t !== tagId)
+  } catch (e) {
+    show(e instanceof Error ? e.message : '批量设置标签失败')
+  }
+}
+
+async function batchDelete() {
+  if (!selectedIds.value.length) return
+  if (!confirmBatchDelete.value) {
+    confirmBatchDelete.value = true
+    return
+  }
+  try {
+    const n = await store.softDeleteMany(selectedIds.value)
+    exitSelection()
+    show(`已将 ${n} 个视频移入回收站`)
+  } catch (e) {
+    show(e instanceof Error ? e.message : '批量删除失败')
+  }
+}
+
+async function batchRestore() {
+  if (!selectedIds.value.length) return
+  try {
+    const n = await store.restoreMany(selectedIds.value)
+    exitSelection()
+    show(`已恢复 ${n} 个视频`)
+  } catch (e) {
+    show(e instanceof Error ? e.message : '恢复失败')
+  }
+}
+
+async function batchPurge() {
+  if (!selectedIds.value.length) return
+  if (!confirmBatchPurge.value) {
+    confirmBatchPurge.value = true
+    return
+  }
+  try {
+    const n = await store.purgeMany(selectedIds.value)
+    exitSelection()
+    show(`已彻底删除 ${n} 个视频`)
+  } catch (e) {
+    show(e instanceof Error ? e.message : '彻底删除失败')
+  }
+}
+
+async function clearTrash() {
+  const ids = store.trash.map((v) => v.id)
+  if (!ids.length) return
+  if (!confirmClearTrash.value) {
+    confirmClearTrash.value = true
+    return
+  }
+  try {
+    const n = await store.purgeMany(ids)
+    exitSelection()
+    show(`已清空回收站（${n} 个视频）`)
+  } catch (e) {
+    show(e instanceof Error ? e.message : '清空回收站失败')
+  }
+}
+
+function onKeydown(e) {
+  if (e.key !== 'Escape') return
+  if (showBatchTags.value) showBatchTags.value = false
+  else if (selecting.value) exitSelection()
 }
 
 function openVideo(video) {
+  if (selecting.value) {
+    toggleSelect(video.id)
+    return
+  }
   router.push({
     name: 'video-detail',
     params: { id: video.id },
@@ -100,6 +257,12 @@ function saveCapacity() {
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', onKeydown)
+  try {
+    await appStore.initialize()
+  } catch {
+    /* 标签加载失败不影响视频列表 */
+  }
   try {
     await store.initialize()
     // 混合刷图流中可能已修改收藏/删除/压缩，进入视频页时始终刷新一次
@@ -108,6 +271,7 @@ onMounted(async () => {
     show(e instanceof Error ? `视频库加载失败：${e.message}` : '视频库加载失败')
   }
 })
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
@@ -125,6 +289,16 @@ onMounted(async () => {
         </div>
       </div>
       <div class="head-actions">
+        <button
+          v-if="filtered.length"
+          class="btn sm"
+          :class="selecting ? 'ghost' : 'outline'"
+          type="button"
+          @click="toggleSelectMode"
+        >
+          <AppIcon :name="selecting ? 'close' : 'check'" :size="15" />
+          {{ selecting ? '退出' : '管理' }}
+        </button>
         <button class="btn sm" :class="{ outline: store.importing }" type="button" @click="openImport">
           <VideoIcon
             :name="store.importing ? 'spinner' : 'videoPlus'"
@@ -176,8 +350,17 @@ onMounted(async () => {
         <span v-if="filter === 'trash'" class="muted-inline">点击可恢复或彻底删除</span>
       </div>
       <div class="media-grid">
-        <div v-for="video in filtered" :key="video.id" class="media-cell" @click="openVideo(video)">
+        <div
+          v-for="video in filtered"
+          :key="video.id"
+          class="media-cell"
+          :class="{ 'is-selected': selectedSet.has(video.id) }"
+          @click="openVideo(video)"
+        >
           <VideoTile :video="video" />
+          <span v-if="selecting" class="v-pick" :class="{ on: selectedSet.has(video.id) }">
+            <AppIcon v-if="selectedSet.has(video.id)" name="check" :size="13" :stroke="2.4" />
+          </span>
         </div>
       </div>
     </template>
@@ -188,6 +371,98 @@ onMounted(async () => {
       <p v-if="emptyDesc">{{ emptyDesc }}</p>
       <button v-if="filter !== 'all'" class="btn ghost" type="button" @click="setFilter('all')">查看全部视频</button>
       <button v-else class="btn" type="button" @click="openImport">导入视频</button>
+    </div>
+
+    <!-- 批量操作栏 -->
+    <Transition name="batchbar">
+      <div v-if="selecting" class="batchbar">
+        <div class="batch-left">
+          <button class="batch-btn" type="button" @click="selectAll">
+            <AppIcon name="check" :size="18" />
+            <span>{{ allSelected ? '取消全选' : '全选' }}</span>
+          </button>
+          <span class="batch-count">已选 {{ selectedIds.length }}</span>
+        </div>
+        <div class="batch-right">
+          <template v-if="filter === 'trash'">
+            <button class="batch-btn" type="button" :disabled="!selectedIds.length" @click="batchRestore">
+              <AppIcon name="refresh" :size="18" />
+              <span>恢复</span>
+            </button>
+            <button
+              class="batch-btn danger"
+              type="button"
+              :disabled="!selectedIds.length"
+              @click="batchPurge"
+            >
+              <AppIcon name="trash" :size="18" />
+              <span>{{ confirmBatchPurge ? '确认彻底删除' : '彻底删除' }}</span>
+            </button>
+            <button class="batch-btn danger" type="button" @click="clearTrash">
+              <AppIcon name="close" :size="18" />
+              <span>{{ confirmClearTrash ? '确认清空' : '清空回收站' }}</span>
+            </button>
+          </template>
+          <template v-else>
+            <LikeHeart
+              class="batch-btn"
+              :active="batchAllFav"
+              :size="18"
+              :disabled="!selectedIds.length"
+              @toggle="batchFavorite"
+            >
+              <span>收藏</span>
+            </LikeHeart>
+            <button class="batch-btn" type="button" :disabled="!selectedIds.length" @click="openBatchTags">
+              <AppIcon name="tag" :size="18" />
+              <span>标签</span>
+            </button>
+            <button
+              class="batch-btn danger"
+              type="button"
+              :disabled="!selectedIds.length"
+              @click="batchDelete"
+            >
+              <AppIcon name="trash" :size="18" />
+              <span>{{ confirmBatchDelete ? '确认删除' : '删除' }}</span>
+            </button>
+          </template>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 批量标签弹层 -->
+    <div v-if="showBatchTags" class="sheet-mask" @click.self="showBatchTags = false">
+      <div
+        ref="batchSheetRef"
+        class="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="video-batch-tag-title"
+        tabindex="-1"
+      >
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head">
+          <span id="video-batch-tag-title" class="sheet-title">为 {{ selectedIds.length }} 个视频设置标签</span>
+          <button class="sheet-close" type="button" aria-label="关闭" @click="showBatchTags = false">
+            <AppIcon name="close" :size="16" />
+          </button>
+        </div>
+        <div v-if="appStore.tags.length" class="chips">
+          <button
+            v-for="t in appStore.tags"
+            :key="t.id"
+            class="chip"
+            :class="{ on: batchTagIds.includes(t.id) }"
+            type="button"
+            @click="toggleBatchTag(t.id)"
+          >
+            <span class="dot" :style="{ background: t.color }"></span>
+            {{ t.name }}
+          </button>
+        </div>
+        <p class="muted small tag-tip">已高亮的标签表示所选视频都拥有，点击可批量添加 / 移除。</p>
+      </div>
     </div>
 
     <!-- 软上限调整 -->
@@ -246,7 +521,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.video-library-page { padding-bottom: calc(var(--safe-bottom) + 32px); }
+.video-library-page { padding-bottom: calc(var(--safe-bottom) + 96px); }
 .head-title { min-width: 0; }
 .head-title .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .head-actions { flex: none; }
@@ -312,4 +587,65 @@ onMounted(async () => {
 .preset-row { margin-top: 10px; }
 .sheet-actions { display: flex; gap: 8px; margin-top: 16px; }
 .sheet-actions .btn { flex: 1; }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.tag-tip { margin: 10px 0 0; }
+
+.media-cell.is-selected { box-shadow: 0 0 0 2px var(--accent) inset; }
+.v-pick {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.7);
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+.v-pick.on { background: var(--accent); border-color: var(--accent); }
+
+.batchbar {
+  position: fixed;
+  left: var(--bottom-inset);
+  right: var(--bottom-inset);
+  bottom: calc(var(--safe-bottom) + 10px);
+  max-width: var(--bottom-max-w);
+  margin: 0 auto;
+  min-height: var(--tabbar-h);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--bottom-radius);
+  background: rgba(24, 24, 30, 0.97);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-lg);
+}
+.batch-left, .batch-right { display: flex; align-items: center; gap: 4px; }
+.batch-count { font-size: var(--bottom-font-md); color: var(--text-3); margin-left: 4px; }
+.batch-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 48px;
+  padding: 6px 6px 4px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--bottom-font-nav);
+}
+.batch-btn:active { background: var(--surface-3); }
+.batch-btn.danger { color: #ff879b; }
+.batch-btn:disabled { opacity: 0.4; }
+.batchbar-enter-active, .batchbar-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
+.batchbar-enter-from, .batchbar-leave-to { opacity: 0; transform: translateY(12px); }
 </style>

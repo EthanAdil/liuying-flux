@@ -13,7 +13,7 @@ import { videoRepo } from '../services/videoRepo'
 import { deleteVideoFile, readVideoFile, writeVideoFile } from '../services/videoStorage'
 import { transcodeVideoToWebm } from '../services/videoTranscode'
 import { sha256File } from '@/services/storage'
-import { updateImageTags, updateIndex } from '@/services/search'
+import { updateImageTags, updateImageTagsBatch, updateIndex } from '@/services/search'
 import { subscribeDomainEvent } from '@/services/events/domainEvents'
 import { startTabSync } from '@/services/events/tabSync'
 import { withWriteLock, WRITE_LOCKS } from '@/services/events/criticalSection'
@@ -305,50 +305,126 @@ export const useVideoStore = defineStore('video', () => {
     }
   }
 
-  async function softDelete(id) {
-    const rec = records.value.find((v) => v.id === id)
-    if (!rec) return
-    await videoRepo.putVideo({ ...rec, isDeleted: 1, deletedAt: Date.now() })
-    await loadVideos()
+  /** 批量添加/移除同一标签：单事务写入主库共享标签表并增量刷新检索索引 */
+  async function applyTagMany(ids, tagId, add) {
+    const keys = (ids || []).map((id) => videoFeedKey(id))
+    if (!keys.length) return 0
+    const changes = await tagRepo.setImageTagsBatch(keys, tagId, add)
+    await updateImageTagsBatch(changes).catch(() => undefined)
+    return changes.length
   }
 
-  async function restore(id) {
-    const rec = records.value.find((v) => v.id === id)
-    if (!rec) return
-    const next = { ...rec, isDeleted: 0 }
-    delete next.deletedAt
-    await videoRepo.putVideo(next)
-    await loadVideos()
+  /** 批量收藏/取消收藏：单次刷新列表与索引，首次喜欢写入 like 事件 */
+  async function setFavoriteMany(ids, value) {
+    const target = new Set(ids || [])
+    const flag = value ? 1 : 0
+    const changed = []
+    for (const rec of records.value) {
+      if (!target.has(rec.id) || (rec.isFavorite ? 1 : 0) === flag) continue
+      const next = { ...rec, isFavorite: flag }
+      await videoRepo.putVideo(next)
+      rec.isFavorite = flag
+      if (flag === 1) {
+        await eventRepo
+          .addEvent({
+            imageId: videoFeedKey(rec.id),
+            mediaType: 'video',
+            type: 'like',
+            createdAt: Date.now(),
+          })
+          .catch(() => undefined)
+      }
+      changed.push(next)
+    }
+    if (changed.length) await syncSearchDocs(changed)
+    return changed.length
+  }
+
+  async function softDeleteMany(ids) {
+    const target = new Set(ids || [])
+    const now = Date.now()
+    const changed = []
+    for (const rec of records.value) {
+      if (!target.has(rec.id) || rec.isDeleted) continue
+      const next = { ...rec, isDeleted: 1, deletedAt: now }
+      await videoRepo.putVideo(next)
+      changed.push(next)
+    }
+    if (changed.length) {
+      await syncSearchDocs(changed)
+      await loadVideos()
+    }
+    return changed.length
+  }
+
+  function softDelete(id) {
+    return softDeleteMany([id])
+  }
+
+  async function restoreMany(ids) {
+    const target = new Set(ids || [])
+    const changed = []
+    for (const rec of records.value) {
+      if (!target.has(rec.id) || !rec.isDeleted) continue
+      const next = { ...rec, isDeleted: 0 }
+      delete next.deletedAt
+      await videoRepo.putVideo(next)
+      changed.push(next)
+    }
+    if (changed.length) {
+      await syncSearchDocs(changed)
+      await loadVideos()
+    }
+    return changed.length
+  }
+
+  function restore(id) {
+    return restoreMany([id])
   }
 
   /**
-   * 彻底删除：先删视频记录与主库共享标签/事件关联，再仅清理不再被任何视频引用的 OPFS 文件。
+   * 彻底删除（单条或批量）：先删视频记录与主库共享标签/事件关联，
+   * 再一次清理不再被任何视频引用的 OPFS 文件并刷新列表。
    */
-  async function purge(id) {
-    const rec = records.value.find((v) => v.id === id) || (await videoRepo.getVideo(id))
-    if (!rec) return
-    await withWriteLock(WRITE_LOCKS.MEDIA_BATCH, async () => {
-      await videoRepo.deleteVideo(id)
-      await mediaRepo.deleteMediaRelations(videoFeedKey(id)).catch(() => undefined)
+  async function purgeMany(ids) {
+    const list = Array.from(new Set(ids || []))
+    if (!list.length) return 0
+    return withWriteLock(WRITE_LOCKS.MEDIA_BATCH, async () => {
+      const removed = []
+      for (const id of list) {
+        const rec = records.value.find((v) => v.id === id) || (await videoRepo.getVideo(id))
+        if (!rec) continue
+        await videoRepo.deleteVideo(id)
+        await mediaRepo.deleteMediaRelations(videoFeedKey(id)).catch(() => undefined)
+        removed.push(rec)
+      }
+      if (!removed.length) return 0
       const remaining = await videoRepo.allVideos()
       const referenced = new Set()
       for (const row of remaining) {
         for (const path of videoAssetPaths(row)) referenced.add(path)
       }
-      for (const path of videoAssetPaths(rec)) {
-        if (!referenced.has(path)) await deleteVideoFile(path)
+      for (const rec of removed) {
+        for (const path of videoAssetPaths(rec)) {
+          if (!referenced.has(path)) await deleteVideoFile(path)
+        }
+        await updateImageTags(videoFeedKey(rec.id), []).catch(() => undefined)
       }
       records.value = remaining
-      await updateImageTags(videoFeedKey(id), []).catch(() => undefined)
       await syncSearchDocs(remaining)
+      return removed.length
     })
+  }
+
+  function purge(id) {
+    return purgeMany([id])
   }
 
   /**
    * 浏览器端转码压缩：重新编码为 WebM 并替换原文件，保留封面；体积未减小时不改动原视频。
    * @returns {{cancelled?: boolean, compressed?: boolean, before?: number, after?: number, savedBytes?: number}}
    */
-  async function compressVideo(id, { maxEdge = 720, onProgress, shouldCancel } = {}) {
+  async function compressVideo(id, { maxEdge = 4320, onProgress, shouldCancel } = {}) {
     if (compressingId.value != null) throw new Error('已有视频正在压缩，请稍候')
     const rec = records.value.find((v) => v.id === id)
     if (!rec || !rec.fileHandle) throw new Error('视频不存在或缺少原文件')
@@ -439,8 +515,13 @@ export const useVideoStore = defineStore('video', () => {
     saveSource,
     tagsForVideo,
     setVideoTags,
+    applyTagMany,
+    setFavoriteMany,
+    softDeleteMany,
     softDelete,
+    restoreMany,
     restore,
+    purgeMany,
     purge,
     compressVideo,
   }

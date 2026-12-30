@@ -18,14 +18,17 @@ const emit = defineEmits(['close', 'done'])
 const store = useVideoStore()
 const { show } = useToast()
 const sheetRef = ref(null)
-const preset = ref('720')
+// 默认原分辨率高码率档：导入的原片本就不自动压缩，压缩时优先保清晰度
+const preset = ref('original')
 const busy = ref(false)
 const progress = ref(0)
 let cancelRequested = false
 
 const support = computed(() => transcodeSupport())
 const selected = computed(
-  () => TRANSCODE_PRESETS.find((p) => p.key === preset.value) || TRANSCODE_PRESETS[1],
+  () =>
+    TRANSCODE_PRESETS.find((p) => p.key === preset.value) ||
+    TRANSCODE_PRESETS[TRANSCODE_PRESETS.length - 1],
 )
 
 useDialogFocus(sheetRef, {
@@ -107,7 +110,7 @@ function cancel() {
       </div>
 
       <p class="muted small compress-tip">
-        在浏览器内重新编码为 WebM（VP9/VP8 + Opus），保留封面；耗时约等于视频时长，压缩期间请保持页面在前台并暂停播放。
+        原片直出播放最清晰；压缩为有损重编码，仅在需要减小占用时使用。在浏览器内重编码为 WebM（VP9/VP8 + Opus），保留封面；耗时约等于视频时长，期间请保持页面在前台并暂停播放。
       </p>
 
       <div v-if="video" class="size-line">
@@ -132,7 +135,7 @@ function cancel() {
           </button>
         </div>
         <p class="muted small compress-note">
-          按长边不超过 {{ selected.maxEdge }}px 缩小并降低码率；仅当压缩成功且体积变小时替换原视频，否则保留原视频。
+          按长边不超过 {{ selected.maxEdge }}px 等比输出（不放大），目标视频码率约 1.2Mbps～16Mbps、音频 192kbps，并跟随原片帧率采集；仅当压缩成功且体积变小时替换原视频，否则保留原视频。
         </p>
       </template>
 

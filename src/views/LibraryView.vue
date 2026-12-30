@@ -12,17 +12,12 @@ import { collectFromDirectory } from '@/services/importer'
 import { useLibraryImport } from '@/composables/useLibraryImport'
 import { useLibrarySelection } from '@/composables/useLibrarySelection'
 import { mediaForFile, mediaOf } from '@/services/media/registry'
-import { isVideoFeedKey, videoFeedKey, videoIdFromFeedKey } from '@/services/media/feedKeys'
-import { normalizeImageMedia, normalizeVideoMedia } from '@/services/media/catalog'
-import { useVideoStore } from '@/video/stores/video'
-import VideoTile from '@/video/components/VideoTile.vue'
 import ImageTile from '@/components/ImageTile.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import LikeHeart from '@/components/LikeHeart.vue'
 
 const store = useAppStore()
-const videoStore = useVideoStore()
 const { show } = useToast()
 const router = useRouter()
 const goBack = usePageBack('/')
@@ -216,12 +211,6 @@ function onPaste(e) {
 // ---------- 搜索与范围筛选 ----------
 const query = ref('')
 const scope = ref('all') // all | favorite | candidate | trash
-const mediaType = ref('all') // all | image | video
-const MEDIA_TYPES = [
-  { key: 'all', label: '全部类型' },
-  { key: 'image', label: '图片' },
-  { key: 'video', label: '视频' },
-]
 const selectedTags = ref([])
 const tagOp = ref('or')
 const sortBy = ref('auto') // auto | relevance | newest | oldest | takenAt | name
@@ -242,16 +231,11 @@ useDialogFocus(filterSheetRef, {
   },
 })
 
-const videoByKey = computed(
-  () => new Map(videoStore.records.map((v) => [videoFeedKey(v.id), normalizeVideoMedia(v)])),
-)
 const counts = computed(() => ({
-  all: store.images.length + videoStore.videos.length,
-  favorite: store.images.filter((i) => i.isFavorite).length + videoStore.favoriteCount,
-  candidate:
-    store.images.filter((i) => i.captionStatus === 'candidate').length +
-    videoStore.videos.filter((v) => v.captionStatus === 'candidate').length,
-  trash: store.trash.length + videoStore.trash.length,
+  all: store.images.length,
+  favorite: store.images.filter((i) => i.isFavorite).length,
+  candidate: store.images.filter((i) => i.captionStatus === 'candidate').length,
+  trash: store.trash.length,
 }))
 const scopes = computed(() => [
   { key: 'all', label: '全部', count: counts.value.all },
@@ -276,13 +260,10 @@ function toTs(dateStr, endOfDay = false) {
   return Number.isNaN(d.getTime()) ? undefined : d.getTime()
 }
 
-/** 回收站媒体（图片+视频）不在全文索引内：按与检索一致的条件在本地过滤、排序 */
+/** 回收站图片不在全文索引内：按与检索一致的条件在本地过滤、排序 */
 async function searchTrash({ query: rawQuery, tagIds, tagOp: op, dateFrom: df, dateTo: dt, source: src, sort }) {
-  await Promise.all([store.loadTrash(), videoStore.loadVideos().catch(() => undefined)])
-  const list = [
-    ...store.trash.map((img) => normalizeImageMedia(img)),
-    ...videoStore.trash.map((v) => normalizeVideoMedia(v)),
-  ]
+  await store.loadTrash()
+  const list = [...store.trash]
   if (!list.length) return []
   const keyword = String(rawQuery || '').trim().toLowerCase()
   const from = toTs(df, false)
@@ -359,16 +340,12 @@ async function doSearch() {
         favoriteOnly: scope.value === 'favorite',
       })
       const imageById = new Map(store.images.map((i) => [i.id, i]))
-      // 检索索引同时包含图片（数字 id）与视频（v:<id> 键）
-      list = ids
-        .map((id) => (isVideoFeedKey(id) ? videoByKey.value.get(id) : imageById.get(id)))
-        .filter(Boolean)
+      // 图库只展示图片：视频键（v:<id>）由检索投影用于混合刷图，不进入图库结果
+      list = ids.map((id) => imageById.get(id)).filter(Boolean)
       if (scope.value === 'candidate') {
         list = list.filter((item) => item.captionStatus === 'candidate')
       }
     }
-    if (mediaType.value === 'image') list = list.filter((item) => !isVideoFeedKey(item.id))
-    else if (mediaType.value === 'video') list = list.filter((item) => isVideoFeedKey(item.id))
     if (seq !== searchSeq) return
     results.value = list
     resetPaging()
@@ -409,14 +386,8 @@ function setScope(next) {
   scope.value = next
   resetPaging()
   exitSelection()
-  if (next === 'trash') store.loadTrash().catch(() => undefined)
-}
-
-function setMediaType(next) {
-  if (mediaType.value === next) return
-  mediaType.value = next
-  resetPaging()
-  exitSelection()
+  confirmBatchPurge.value = false
+  confirmClearTrash.value = false
 }
 
 // ---------- 渐进渲染 ----------
@@ -434,26 +405,16 @@ const emptyTitle = computed(() => {
   if (scope.value === 'trash') {
     return counts.value.trash ? '没有匹配的回收站内容' : '回收站是空的'
   }
-  if (hasAnyFilter.value) return mediaType.value === 'video' ? '没有匹配的视频' : '没有匹配的内容'
-  if (mediaType.value === 'video') {
-    if (scope.value === 'favorite') return '还没有收藏的视频'
-    if (scope.value === 'candidate') return '没有待确认配文的视频'
-    return '还没有视频'
-  }
+  if (hasAnyFilter.value) return '没有匹配的内容'
   if (scope.value === 'favorite') return '还没有收藏的图片'
   if (scope.value === 'candidate') return '没有待确认的配文'
   return '还没有图片'
 })
 const emptyDesc = computed(() => {
   if (scope.value === 'trash') {
-    return counts.value.trash ? '换个关键词，或清空筛选条件再试试。' : '删除的内容会先放进回收站，可随时恢复。'
+    return counts.value.trash ? '换个关键词，或清空筛选条件再试试。' : '删除的图片会先放进回收站，可随时恢复或彻底删除。'
   }
   if (hasAnyFilter.value) return '换个关键词，或减少筛选条件再试试。'
-  if (mediaType.value === 'video') {
-    return scope.value === 'all'
-      ? '可在「视频」页导入本地视频，导入后会同步进入图库与检索。'
-      : '切换范围或收藏更多视频后再来看看。'
-  }
   if (scope.value === 'all') return '点击右上角「导入」，把本地图片导入图库后开始刷图。'
   return '切换范围或导入更多图片后再来看看。'
 })
@@ -490,17 +451,47 @@ const {
   batchDelete,
 } = useLibrarySelection({ store, show, results, resetPaging, schedule })
 
-function onTileClick(item) {
-  if (isVideoFeedKey(item.id)) {
-    if (selecting.value) return
-    // 视频默认进入全屏展示详情，配文/标签/喜欢/回收站等管理操作在详情浮层内
-    router.push({
-      name: 'video-detail',
-      params: { id: item.mediaId ?? videoIdFromFeedKey(item.id) },
-      query: scope.value === 'favorite' ? { scope: 'favorite' } : {},
-    })
+// ---------- 回收站彻底删除 ----------
+const confirmBatchPurge = ref(false)
+const confirmClearTrash = ref(false)
+
+async function purgeSelected() {
+  if (!selectedIds.value.length) return
+  if (!confirmBatchPurge.value) {
+    confirmBatchPurge.value = true
     return
   }
+  try {
+    const ids = [...selectedIds.value]
+    const n = await store.purgeMany(ids)
+    exitSelection()
+    confirmBatchPurge.value = false
+    show(`已彻底删除 ${n} 张图片`)
+    schedule()
+  } catch (e) {
+    show(e instanceof Error ? e.message : '彻底删除失败')
+  }
+}
+
+async function clearTrash() {
+  const ids = store.trash.map((i) => i.id)
+  if (!ids.length) return
+  if (!confirmClearTrash.value) {
+    confirmClearTrash.value = true
+    return
+  }
+  try {
+    const n = await store.purgeMany(ids)
+    exitSelection()
+    confirmClearTrash.value = false
+    show(`已清空回收站（${n} 张图片）`)
+    schedule()
+  } catch (e) {
+    show(e instanceof Error ? e.message : '清空回收站失败')
+  }
+}
+
+function onTileClick(item) {
   if (selecting.value) {
     toggleSelect(item.id)
     return
@@ -642,6 +633,8 @@ function onKeydown(e) {
   if (active.value) closeDetail()
   else if (showBatchTags.value) showBatchTags.value = false
   else if (selecting.value) exitSelection()
+  confirmBatchPurge.value = false
+  confirmClearTrash.value = false
 }
 
 const batchSheetRef = ref(null)
@@ -662,12 +655,11 @@ useCriticalTask('importing', () => !!importing.value || !!duplicateDialog.value)
 useCriticalTask('editing', () => !!active.value || showBatchTags.value || selecting.value)
 
 watch(
-  [query, selectedTags, tagOp, sortBy, dateFrom, dateTo, source, scope, mediaType],
+  [query, selectedTags, tagOp, sortBy, dateFrom, dateTo, source, scope],
   schedule,
   { deep: true },
 )
 watch(() => store.images, () => schedule())
-watch(() => videoStore.records, () => schedule(), { deep: true })
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -677,12 +669,6 @@ onMounted(async () => {
     await store.initialize()
   } catch {
     /* 初始化错误由 App 统一提示 */
-  }
-  try {
-    await videoStore.initialize()
-    await videoStore.loadVideos()
-  } catch {
-    /* 视频库不可用时仍可检索图片 */
   }
   await store.loadTrash().catch(() => undefined)
   const preset = store.consumePendingSearch()
@@ -723,7 +709,7 @@ onBeforeUnmount(() => {
           {{ importing ? `${progressPct}%` : '导入' }}
         </button>
         <button
-          v-if="scope !== 'trash' && selectableIds.length"
+          v-if="selectableIds.length"
           class="btn sm"
           :class="selecting ? 'ghost' : 'outline'"
           type="button"
@@ -765,19 +751,6 @@ onBeforeUnmount(() => {
         @click="setScope(s.key)"
       >
         {{ s.label }} {{ s.count }}
-      </button>
-    </div>
-
-    <div class="chips scroll type-row" aria-label="媒体类型">
-      <button
-        v-for="t in MEDIA_TYPES"
-        :key="t.key"
-        class="chip"
-        :class="{ on: mediaType === t.key }"
-        type="button"
-        @click="setMediaType(t.key)"
-      >
-        {{ t.label }}
       </button>
     </div>
 
@@ -840,13 +813,11 @@ onBeforeUnmount(() => {
           class="media-cell"
           @click="onTileClick(item)"
         >
-          <VideoTile v-if="isVideoFeedKey(item.id)" :video="item" />
           <ImageTile
-            v-else
             :image="item"
-            :selectable="selecting && scope !== 'trash'"
+            :selectable="selecting"
             :selected="selectedSet.has(item.id)"
-            :playable="scope !== 'trash'"
+            :playable="scope !== 'trash' && !selecting"
             @play="playFrom(item)"
             @manage="openDetail(item)"
           />
@@ -890,28 +861,45 @@ onBeforeUnmount(() => {
           <span class="batch-count">已选 {{ selectedIds.length }}</span>
         </div>
         <div class="batch-right">
-          <LikeHeart
-            class="batch-btn"
-            :active="batchAllFav"
-            :size="18"
-            :disabled="!selectedIds.length"
-            @toggle="batchFavorite"
-          >
-            <span>收藏</span>
-          </LikeHeart>
-          <button class="batch-btn" type="button" :disabled="!selectedIds.length" @click="openBatchTags">
-            <AppIcon name="tag" :size="18" />
-            <span>标签</span>
-          </button>
-          <button
-            class="batch-btn danger"
-            type="button"
-            :disabled="!selectedIds.length"
-            @click="batchDelete"
-          >
-            <AppIcon name="trash" :size="18" />
-            <span>{{ confirmBatchDelete ? '确认删除' : '删除' }}</span>
-          </button>
+          <template v-if="scope === 'trash'">
+            <button
+              class="batch-btn danger"
+              type="button"
+              :disabled="!selectedIds.length"
+              @click="purgeSelected"
+            >
+              <AppIcon name="trash" :size="18" />
+              <span>{{ confirmBatchPurge ? '确认彻底删除' : '彻底删除' }}</span>
+            </button>
+            <button class="batch-btn danger" type="button" @click="clearTrash">
+              <AppIcon name="close" :size="18" />
+              <span>{{ confirmClearTrash ? '确认清空' : '清空回收站' }}</span>
+            </button>
+          </template>
+          <template v-else>
+            <LikeHeart
+              class="batch-btn"
+              :active="batchAllFav"
+              :size="18"
+              :disabled="!selectedIds.length"
+              @toggle="batchFavorite"
+            >
+              <span>收藏</span>
+            </LikeHeart>
+            <button class="batch-btn" type="button" :disabled="!selectedIds.length" @click="openBatchTags">
+              <AppIcon name="tag" :size="18" />
+              <span>标签</span>
+            </button>
+            <button
+              class="batch-btn danger"
+              type="button"
+              :disabled="!selectedIds.length"
+              @click="batchDelete"
+            >
+              <AppIcon name="trash" :size="18" />
+              <span>{{ confirmBatchDelete ? '确认删除' : '删除' }}</span>
+            </button>
+          </template>
         </div>
       </div>
     </Transition>
@@ -1324,7 +1312,6 @@ onBeforeUnmount(() => {
   line-height: 1;
 }
 .scope-row { margin: 0 0 8px; }
-.type-row { margin: 0 0 8px; }
 .tag-row { margin: 0 0 8px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .manage-chip {
