@@ -70,6 +70,7 @@ function onPointerCancel() {
       :initial-muted="true"
       :tap-delay="tapDelay"
       drag-seek
+      tap-to-pause
       controlled
       :visible="chromeVisible"
       @tap="emit('tap', $event)"

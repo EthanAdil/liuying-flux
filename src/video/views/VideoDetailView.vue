@@ -174,8 +174,9 @@ function spawnBurst(x, y) {
   }, 920)
 }
 
-function onPlayerTap() {
-  chromeVisible.value = !chromeVisible.value
+// 单击暂停时露出轻量浮层，再次单击继续播放即隐藏，保持视频画面为主
+function onPlayerTap({ paused } = {}) {
+  chromeVisible.value = paused == null ? !chromeVisible.value : !!paused
 }
 
 function onPlayerDoubleTap({ x, y }) {
@@ -327,6 +328,11 @@ function onKey(e) {
   if (e.key === 'ArrowUp' || e.key === 'PageUp') goRelative(-1)
 }
 
+// 关闭编辑/压缩/确认弹层后播放器恢复播放，同步收起浮层保持沉浸
+watch(isOverlayOpen, (open) => {
+  if (!open && current.value && !current.value.isDeleted) chromeVisible.value = false
+})
+
 watch(
   [() => current.value?.id, () => current.value?.isDeleted],
   ([id, deleted]) => {
@@ -401,6 +407,7 @@ onBeforeUnmount(() => {
         autoplay
         :initial-muted="true"
         drag-seek
+        tap-to-pause
         controlled
         :visible="chromeVisible"
         @tap="onPlayerTap"

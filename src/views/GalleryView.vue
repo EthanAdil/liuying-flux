@@ -235,7 +235,7 @@ async function load({ manual = false } = {}) {
 // ---------- 下拉刷新：瀑布流顶部或无数据态可触发，全屏有图时不干扰上下切图 ----------
 const PULL_THRESHOLD = 56
 function canPull() {
-  if (loading.value || showFilter.value || lightbox.value) return false
+  if (loading.value || showFilter.value || lightbox.value || originalViewer.value) return false
   if (!data.value.photos.length) return true
   return view.value === 'grid' && (gridScroll.value?.scrollTop ?? 0) <= 0
 }
@@ -277,59 +277,34 @@ function openSource(p) {
   window.open(p.sourceUrl, '_blank', 'noopener')
 }
 
-const SAVE_EXT = {
-  'image/webp': '.webp',
-  'image/jpeg': '.jpg',
-  'image/jpg': '.jpg',
-  'image/png': '.png',
-  'image/gif': '.gif',
-  'image/avif': '.avif',
-}
+const originalViewer = ref(null)
+const originalRef = ref(null)
+useDialogFocus(originalRef, {
+  active: () => !!originalViewer.value,
+  onClose: () => {
+    originalViewer.value = null
+  },
+})
 
-function saveFileName(p, blob) {
-  const ext =
-    SAVE_EXT[(blob?.type || '').toLowerCase()] ||
-    (/\.(webp|jpe?g|png|gif|avif)(?:$|\?)/i.exec(p.imageUrl || '')?.[1] || 'webp').toLowerCase()
-  const suffix = String(p.author || '').replace(/[^\w\u4e00-\u9fff-]+/g, '').slice(0, 24)
-  return `flux-${p.id || 'photo'}${suffix ? '-' + suffix : ''}${ext.startsWith('.') ? ext : '.' + ext}`
-}
-
-/** 保存发现图库图片：外链允许 CORS 时一键下载，否则降级新标签页打开原图由系统保存 */
-async function savePhoto(p) {
+/**
+ * 查看原图并保存：来源站外链无 CORS 头，且独立 PWA 中异步弹窗易被拦截，
+ * 因此改为应用内原图查看层，恢复 <img> 原生长按/右键「保存图片」能力。
+ */
+function openOriginalViewer(p) {
   if (!p?.imageUrl) return
-  const fallback = () => {
-    window.open(p.imageUrl, '_blank', 'noopener,noreferrer')
-    show('已打开原图，请长按或右键「另存为」保存')
-  }
-  try {
-    const res = await fetch(p.imageUrl, { mode: 'cors', referrerPolicy: 'no-referrer' })
-    if (!res.ok) throw new Error('HTTP ' + res.status)
-    const blob = await res.blob()
-    if (!blob || !blob.size) throw new Error('空图片')
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = saveFileName(p, blob)
-    a.rel = 'noopener'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 10000)
-    show('已保存图片')
-  } catch {
-    fallback()
-  }
+  originalViewer.value = p
+  show('长按图片保存到相册；桌面端可右键「图片另存为」')
 }
 
 // 单击显隐浮层；1x 下上下滑动切图（缩放后由图片舞台接管为平移）
 function onStageTap() {
-  if (view.value !== 'full' || showFilter.value || lightbox.value) return
+  if (view.value !== 'full' || showFilter.value || lightbox.value || originalViewer.value) return
   chromeVisible.value = !chromeVisible.value
   if (chromeVisible.value) centerThumb()
 }
 
 async function onStageSwipe(dir) {
-  if (view.value !== 'full' || showFilter.value || lightbox.value) return
+  if (view.value !== 'full' || showFilter.value || lightbox.value || originalViewer.value) return
   navDir.value = dir
   if (dir === 'next') advance()
   else goBack()
@@ -341,11 +316,12 @@ function onLightboxTap({ zoomed }) {
 
 function onKey(e) {
   if (e.key === 'Escape') {
-    if (lightbox.value) lightbox.value = null
+    if (originalViewer.value) originalViewer.value = null
+    else if (lightbox.value) lightbox.value = null
     else showFilter.value = false
     return
   }
-  if (view.value !== 'full' || showFilter.value || lightbox.value) return
+  if (view.value !== 'full' || showFilter.value || lightbox.value || originalViewer.value) return
   if (e.key === 'ArrowDown' || e.key === 'PageDown') advance()
   else if (e.key === 'ArrowUp' || e.key === 'PageUp') goBack()
 }
@@ -483,7 +459,7 @@ onBeforeUnmount(() => {
           <button class="icon-btn" title="看大图" aria-label="看大图" @click="lightbox = current">
             <AppIcon name="eye" :size="18" />
           </button>
-          <button class="icon-btn" title="保存图片" aria-label="保存图片" @click="savePhoto(current)">
+          <button class="icon-btn" title="查看原图并保存" aria-label="查看原图并保存" @click="openOriginalViewer(current)">
             <AppIcon name="download" :size="18" />
           </button>
           <button class="icon-btn" title="查看来源" aria-label="查看来源" @click="openSource(current)">
@@ -634,10 +610,42 @@ onBeforeUnmount(() => {
           <span v-for="t in lightbox.tags" :key="t" class="chip">#{{ t }}</span>
         </div>
         <div class="lb-actions">
-          <button class="btn" @click="savePhoto(lightbox)">
-            <AppIcon name="download" :size="15" /> 保存图片
+          <button class="btn" @click="openOriginalViewer(lightbox)">
+            <AppIcon name="download" :size="15" /> 查看原图 / 保存
           </button>
           <button class="btn ghost" @click="openSource(lightbox)">查看来源</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 原图查看层：不拦截长按/右键，恢复系统原生「保存图片」能力（PWA 独立窗口同样可用） -->
+    <div
+      v-if="originalViewer"
+      ref="originalRef"
+      class="origin-viewer"
+      role="dialog"
+      aria-modal="true"
+      aria-label="查看原图并保存"
+      tabindex="-1"
+      @touchstart.stop
+      @touchmove.stop
+    >
+      <img
+        :src="originalViewer.imageUrl"
+        :alt="originalViewer.caption || '发现图库原图'"
+        referrerpolicy="no-referrer"
+        draggable="true"
+      />
+      <div class="ov-bar">
+        <span class="ov-tip">长按图片保存到相册 · 桌面端右键另存为</span>
+        <div class="ov-actions">
+          <a
+            class="btn sm"
+            :href="originalViewer.imageUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >在浏览器打开</a>
+          <button class="btn sm ghost" type="button" @click="originalViewer = null">关闭</button>
         </div>
       </div>
     </div>
@@ -1126,6 +1134,46 @@ onBeforeUnmount(() => {
 .lb-actions .btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .slide-enter-active, .slide-leave-active { transition: transform 0.2s ease, opacity 0.2s ease; }
 .slide-enter-from, .slide-leave-to { transform: translateY(100%); opacity: 0; }
+
+/* 原图查看层：保留原生长按/右键菜单，绝不设置 callout:none / user-select:none / contextmenu.prevent */
+.origin-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+.origin-viewer img {
+  max-width: 100%;
+  max-height: calc(100% - 72px - var(--safe-bottom));
+  object-fit: contain;
+  display: block;
+  pointer-events: auto;
+  touch-action: auto;
+  user-select: auto;
+  -webkit-user-select: auto;
+  -webkit-touch-callout: default;
+  -webkit-user-drag: auto;
+}
+.ov-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: calc(12px + var(--safe-bottom)) 14px 14px;
+  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.86) 60%);
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 12px;
+}
+.ov-actions { display: flex; gap: 8px; }
+.ov-actions .btn { text-decoration: none; }
 
 @media (max-width: 430px) {
   .count { display: none; }

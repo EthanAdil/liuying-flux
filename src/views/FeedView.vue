@@ -63,6 +63,7 @@ const controller = useFeedController({
     onBeforeSwitch: () => {
       dismissHint()
       closeSheet()
+      chromeVisible.value = false
     },
     onSwitched: () => {
       loadTags()
@@ -142,9 +143,13 @@ function spawnBurst(x, y) {
   }, 920)
 }
 
-// 单击显隐浮层；双击喜欢（带爱心爆裂动效）；1x 下上下滑动切图（缩放后由图片舞台接管为平移）
-function onPhotoTap() {
+// 图片单击显隐浮层；视频单击暂停并显浮层、继续播放则隐浮层；双击喜欢；1x 下上下滑动切图
+function onPhotoTap({ paused } = {}) {
   if (sheetOpen.value) return
+  if (activeMedia.value?.mediaType === 'video' && paused != null) {
+    chromeVisible.value = !!paused
+    return
+  }
   chromeVisible.value = !chromeVisible.value
 }
 

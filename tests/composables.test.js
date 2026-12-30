@@ -11,6 +11,7 @@ import {
   useLibraryImport,
 } from '@/composables/useLibraryImport'
 import { useLibrarySelection } from '@/composables/useLibrarySelection'
+import { useTapGesture } from '@/composables/useTapGesture'
 
 describe('useFeedController 与事件构造', () => {
   it('视频离开事件区分完播/快划，图片沿用 dwell/zoomed 口径', () => {
@@ -216,5 +217,71 @@ describe('useLibraryImport / useLibrarySelection', () => {
     expect(store.softDeleteMany).toHaveBeenCalledWith([1, 3])
     expect(selection.selecting.value).toBe(false)
     expect(selection.selectedIds.value).toEqual([])
+  })
+})
+
+describe('useTapGesture 乐观单击与双击消歧', () => {
+  function withBrowserTimers(fn) {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    })
+    try {
+      fn()
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  }
+
+  it('抬手立即触发 onTapStart，确认单击后才触发 onTap', () => {
+    withBrowserTimers(() => {
+      const onTapStart = vi.fn()
+      const onTap = vi.fn()
+      const onTapCancel = vi.fn()
+      const onDoubleTap = vi.fn()
+      const g = useTapGesture({ delay: 260, onTapStart, onTap, onTapCancel, onDoubleTap })
+      g.handle({ clientX: 10, clientY: 20 })
+      expect(onTapStart).toHaveBeenCalledTimes(1)
+      expect(onTap).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(260)
+      expect(onTap).toHaveBeenCalledTimes(1)
+      expect(onTap.mock.calls[0][0]).toMatchObject({ x: 10, y: 20 })
+      expect(onTapCancel).not.toHaveBeenCalled()
+    })
+  })
+
+  it('双击命中时回滚乐观动作，只触发喜欢不触发确认单击', () => {
+    withBrowserTimers(() => {
+      const onTapStart = vi.fn()
+      const onTap = vi.fn()
+      const onTapCancel = vi.fn()
+      const onDoubleTap = vi.fn()
+      const g = useTapGesture({ delay: 260, onTapStart, onTap, onTapCancel, onDoubleTap })
+      g.handle({ clientX: 10, clientY: 20 })
+      expect(onTapStart).toHaveBeenCalledTimes(1)
+      g.handle({ clientX: 14, clientY: 24 })
+      expect(onTapCancel).toHaveBeenCalledTimes(1)
+      expect(onDoubleTap).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(400)
+      expect(onTap).not.toHaveBeenCalled()
+      expect(onTapStart).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('滑动取消时回滚乐观动作，卸载时不回滚', () => {
+    withBrowserTimers(() => {
+      const onTapStart = vi.fn()
+      const onTapCancel = vi.fn()
+      const g = useTapGesture({ delay: 260, onTapStart, onTapCancel })
+      g.handle({ clientX: 10, clientY: 20 })
+      g.cancelPending()
+      expect(onTapCancel).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(300)
+      g.handle({ clientX: 10, clientY: 20 })
+      g.cancel()
+      expect(onTapCancel).toHaveBeenCalledTimes(1)
+    })
   })
 })

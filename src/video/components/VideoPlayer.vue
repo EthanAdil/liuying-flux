@@ -32,6 +32,8 @@ const props = defineProps({
   visible: { type: Boolean, default: true },
   /** 在画面上左右拖动调整进度（与上下滑切图按方向互斥） */
   dragSeek: { type: Boolean, default: false },
+  /** 单击画面切换播放/暂停，并以极简提示代替大播放按钮 */
+  tapToPause: { type: Boolean, default: false },
 })
 const emit = defineEmits(['tap', 'double-tap', 'ended', 'state', 'progress'])
 
@@ -54,7 +56,9 @@ const playbackRate = ref(1)
 const seekingPreview = ref(null)
 const rateSheetOpen = ref(false)
 const longPressActive = ref(false)
+const tapPauseHint = ref(false)
 
+let tapPauseTimer = 0
 let autoplayAttempted = false
 let resumeOnActive = false
 let gesture = null
@@ -110,12 +114,70 @@ const seekPct = computed(() => {
 })
 const seekStyle = computed(() => ({ '--seek-p': `${seekPct.value.toFixed(2)}%` }))
 
+let optimisticPaused = false
+
+function clearTapPauseHint() {
+  if (tapPauseTimer) {
+    window.clearTimeout(tapPauseTimer)
+    tapPauseTimer = 0
+  }
+  tapPauseHint.value = false
+}
+
+/** 单击确认后闪现一枚低透明度小图标并自动淡出，避免大按钮遮挡画面 */
+function showTapPauseHint() {
+  tapPauseHint.value = true
+  if (tapPauseTimer) window.clearTimeout(tapPauseTimer)
+  tapPauseTimer = window.setTimeout(() => {
+    tapPauseTimer = 0
+    tapPauseHint.value = false
+  }, 900)
+}
+
+/** 抬手即执行播放/暂停；返回是否处于暂停，供消歧窗口结束后同步提示与浮层 */
+function togglePlaybackFromTap() {
+  const el = videoEl.value
+  if (!el || state.value === 'error') return false
+  if (state.value === 'ended') {
+    el.currentTime = 0
+    currentTime.value = 0
+    autoplayBlocked.value = false
+    clearTapPauseHint()
+    attemptPlay()
+    return false
+  }
+  if (el.paused) {
+    autoplayBlocked.value = false
+    clearTapPauseHint()
+    attemptPlay()
+    return false
+  }
+  el.pause()
+  return true
+}
+
 const tap = useTapGesture({
   delay: props.tapDelay,
   doubleTap: true,
+  // 乐观动作：抬手 0ms 冻结画面，双击/滑动命中时由 onTapCancel 回滚
+  onTapStart: () => {
+    if (props.tapToPause) optimisticPaused = togglePlaybackFromTap()
+  },
+  onTapCancel: () => {
+    if (!optimisticPaused) return
+    optimisticPaused = false
+    clearTapPauseHint()
+    attemptPlay()
+  },
   onTap: ({ x, y }) => {
     if (!props.controlled) controlsVisible.value = !controlsVisible.value
-    emit('tap', { x, y })
+    let paused = null
+    if (props.tapToPause) {
+      paused = optimisticPaused || (!!videoEl.value && videoEl.value.paused)
+      optimisticPaused = false
+      if (paused) showTapPauseHint()
+    }
+    emit('tap', { x, y, paused })
   },
   onDoubleTap: ({ x, y }) => {
     emit('double-tap', { x, y })
@@ -134,6 +196,7 @@ function startLongPressBoost() {
   const el = videoEl.value
   if (!el || !props.src || state.value === 'error') return
   if (longPressActive.value) return
+  tap.cancelPending()
   longPressTimer = 0
   longPressActive.value = true
   // 已播放结束时长按视为从头以 2x 回放，松手后按用户原倍速继续播放
@@ -304,6 +367,7 @@ function tryAutoplay() {
 
 function resetPlayback() {
   cancelLongPress({ restore: false })
+  clearTapPauseHint()
   rateSheetOpen.value = false
   currentTime.value = 0
   duration.value = 0
@@ -566,6 +630,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   tap.cancel()
+  clearTapPauseHint()
   cancelLongPress({ restore: false })
   gesture = null
   const el = videoEl.value
@@ -616,7 +681,7 @@ onBeforeUnmount(() => {
     </div>
 
     <button
-      v-if="showBigPlay"
+      v-if="!tapToPause && showBigPlay"
       class="vp-big-play"
       type="button"
       :aria-label="state === 'ended' ? '重播' : '播放视频'"
@@ -625,6 +690,18 @@ onBeforeUnmount(() => {
       <span class="vp-big-circle"><VideoIcon :name="bigIcon" :size="28" /></span>
       <span v-if="autoplayBlocked" class="vp-big-tip">点击播放</span>
     </button>
+
+    <!-- 单击暂停的极简提示：无遮罩、不铺大圆钮，短暂显形后自动淡出，画面始终为主 -->
+    <Transition name="vp-pause-hint">
+      <div
+        v-if="tapToPause && (tapPauseHint || autoplayBlocked)"
+        class="vp-tap-pause"
+        aria-hidden="true"
+      >
+        <VideoIcon name="play" :size="22" />
+        <span v-if="autoplayBlocked" class="vp-tap-pause-tip">点击播放</span>
+      </div>
+    </Transition>
 
     <Transition name="boost">
       <div v-if="longPressActive" class="vp-boost" role="status" aria-live="polite">
@@ -797,6 +874,35 @@ onBeforeUnmount(() => {
   background: rgba(0, 0, 0, 0.58);
   font-size: 12px;
   line-height: 1.5;
+}
+.vp-tap-pause {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.72);
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.55));
+  pointer-events: none;
+}
+.vp-tap-pause .app-icon { opacity: 0.72; }
+.vp-tap-pause-tip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.28);
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.78);
+}
+.vp-pause-hint-enter-active, .vp-pause-hint-leave-active {
+  transition: opacity 0.28s ease, transform 0.28s ease;
+}
+.vp-pause-hint-enter-from, .vp-pause-hint-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.92);
 }
 
 .vp-boost {
