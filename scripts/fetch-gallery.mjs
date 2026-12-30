@@ -27,16 +27,30 @@ const TARGET = Number(process.env.GALLERY_TARGET || 150)
 const MAX_REQUESTS = Number(process.env.GALLERY_MAX_REQUESTS || 240)
 const DELAY_MS = Number(process.env.GALLERY_DELAY_MS || 200)
 const START_ID = Number(process.env.GALLERY_START_ID || 1407)
+const RETRIES = Number(process.env.GALLERY_FETCH_RETRIES || 3)
+const RETRY_DELAY_MS = Number(process.env.GALLERY_RETRY_DELAY_MS || 800)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function fetchJson(path) {
-  const res = await fetch(ORIGIN + path, {
-    headers: { 'User-Agent': UA, Accept: 'application/json' },
-    signal: AbortSignal.timeout(15000),
-  })
-  if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`)
-  return res.json()
+  let lastErr
+  for (let attempt = 1; attempt <= RETRIES; attempt++) {
+    try {
+      const res = await fetch(ORIGIN + path, {
+        headers: { 'User-Agent': UA, Accept: 'application/json' },
+        signal: AbortSignal.timeout(15000),
+      })
+      if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`)
+      return await res.json()
+    } catch (e) {
+      lastErr = e
+      if (attempt < RETRIES) {
+        console.warn(`  ↻ ${path} 第 ${attempt} 次失败：${e.message}，${RETRY_DELAY_MS * attempt}ms 后重试`)
+        await sleep(RETRY_DELAY_MS * attempt)
+      }
+    }
+  }
+  throw lastErr
 }
 
 function normalize(p) {
@@ -106,6 +120,11 @@ async function main() {
   }
 
   const photos = Array.from(seen.values())
+  if (!photos.length) {
+    console.error('✗ 未抓取到任何图片，保留现有 public/gallery.json 不覆盖')
+    process.exitCode = 1
+    return
+  }
   const payload = {
     fetchedAt: new Date().toISOString(),
     source: ORIGIN,

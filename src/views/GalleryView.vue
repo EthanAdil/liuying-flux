@@ -11,6 +11,12 @@ const { show } = useToast()
 const { openMenu } = useSideMenu()
 const data = ref({ photos: [], fetchedAt: '', source: '' })
 const loading = ref(true)
+const refreshing = ref(false)
+const loadError = ref('')
+const pullDistance = ref(0)
+const pullReady = ref(false)
+let pullStart = null
+let loadActive = false
 const selectedTag = ref('')
 const query = ref('')
 const showFilter = ref(false)
@@ -194,19 +200,77 @@ const filtered = computed(() =>
   }),
 )
 
-async function load() {
+async function load({ manual = false } = {}) {
+  if (loadActive) return
+  loadActive = true
   loading.value = true
+  if (manual) {
+    refreshing.value = true
+    loadError.value = ''
+  }
   try {
-    const res = await fetch(`${BASE_URL}gallery.json`)
+    // 时间戳 + no-store，避免 GitHub Pages/CDN 缓存导致刷新仍拿到旧的空数据
+    const res = await fetch(`${BASE_URL}gallery.json?t=${Date.now()}`, { cache: 'no-store' })
     if (!res.ok) throw new Error('HTTP ' + res.status)
-    data.value = await res.json()
+    const json = await res.json()
+    if (!Array.isArray(json?.photos)) throw new Error('图库数据格式错误')
+    data.value = json
+    loadError.value = ''
     resetAll()
     if (view.value === 'full') advance()
+    if (manual) show(data.value.photos?.length ? `已刷新，共 ${data.value.photos.length} 张` : '已刷新，暂无图片数据')
   } catch (e) {
-    show('图库数据加载失败：' + (e instanceof Error ? e.message : '未知错误'))
+    loadError.value = e instanceof Error ? e.message : '未知错误'
+    show('图库数据加载失败：' + loadError.value)
   } finally {
+    loadActive = false
     loading.value = false
+    refreshing.value = false
+    pullDistance.value = 0
+    pullReady.value = false
+    pullStart = null
   }
+}
+
+// ---------- 下拉刷新：瀑布流顶部或无数据态可触发，全屏有图时不干扰上下切图 ----------
+const PULL_THRESHOLD = 56
+function canPull() {
+  if (loading.value || showFilter.value || lightbox.value) return false
+  if (!data.value.photos.length) return true
+  return view.value === 'grid' && (gridScroll.value?.scrollTop ?? 0) <= 0
+}
+function onPullStart(e) {
+  const t = e.touches?.[0]
+  if (!t || !canPull()) return
+  pullStart = { x: t.clientX, y: t.clientY, active: false }
+}
+function onPullMove(e) {
+  const t = e.touches?.[0]
+  const s = pullStart
+  if (!t || !s) return
+  const dx = t.clientX - s.x
+  const dy = t.clientY - s.y
+  if (dy <= 0 || Math.abs(dx) > dy) {
+    s.active = false
+    pullDistance.value = 0
+    pullReady.value = false
+    return
+  }
+  if (!s.active) {
+    if (view.value === 'grid' && data.value.photos.length && (gridScroll.value?.scrollTop ?? 0) > 0) return
+    s.active = true
+  }
+  if (e.cancelable) e.preventDefault()
+  pullDistance.value = Math.min(88, dy * 0.45)
+  pullReady.value = pullDistance.value >= PULL_THRESHOLD
+}
+function onPullEnd() {
+  if (!pullStart) return
+  const shouldRefresh = pullStart.active && pullReady.value
+  pullStart = null
+  pullDistance.value = 0
+  pullReady.value = false
+  if (shouldRefresh) load({ manual: true })
 }
 
 function openSource(p) {
@@ -254,7 +318,34 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
-  <div class="gallery" :class="{ 'full-mode': view === 'full' }">
+  <div
+    class="gallery"
+    :class="{ 'full-mode': view === 'full' }"
+    @touchstart.passive="onPullStart"
+    @touchmove="onPullMove"
+    @touchend="onPullEnd"
+    @touchcancel="onPullEnd"
+  >
+    <!-- 下拉刷新提示：随手势滑入，松手后由 load() 接管状态 -->
+    <div
+      v-if="pullDistance > 0 || refreshing"
+      class="pull-tip"
+      :class="{ dragging: !!pullStart, ready: pullReady }"
+      :style="{
+        opacity: refreshing ? 1 : Math.min(1, pullDistance / 40),
+        transform: `translate(-50%, ${refreshing ? 16 : pullDistance - 40}px)`,
+      }"
+    >
+      <AppIcon name="refresh" :size="14" :class="{ spin: refreshing }" />
+      <span>{{ refreshing ? '正在刷新…' : pullReady ? '松开刷新' : '下拉刷新' }}</span>
+    </div>
+
+    <!-- 无数据时的加载反馈：首屏加载与手动刷新共用 -->
+    <div v-if="loading && !data.photos.length" class="loading-state">
+      <span class="spinner"></span>
+      <p>{{ refreshing ? '正在刷新图库…' : '正在加载图库…' }}</p>
+    </div>
+
     <!-- 顶部工具条：悬浮在图片/瀑布流之上，不占用独立布局高度 -->
     <div class="toolbar" :class="{ hidden: view === 'full' && !chromeVisible }">
       <button class="icon-btn menu-btn" type="button" title="菜单" aria-label="打开菜单" @click="openMenu">
@@ -301,7 +392,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
       </div>
       <div v-if="gridItems.length" class="loader">正在加载更多…</div>
-      <div v-else-if="!loading" class="empty-inline">没有匹配的图片</div>
+      <div v-else-if="!loading" class="empty-inline">
+        <template v-if="loadError || !data.photos.length">
+          <p>{{ loadError ? '图库数据加载失败' : '暂无图库数据' }}</p>
+          <button class="btn xs" type="button" @click="load({ manual: true })">
+            <AppIcon name="refresh" :size="13" /> 重新加载
+          </button>
+        </template>
+        <span v-else>没有匹配的图片</span>
+      </div>
     </div>
 
     <!-- 全屏单图视图：图片铺满整屏，工具条/按钮/信息/缩略图全部悬浮叠加 -->
@@ -398,8 +497,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       <div v-else-if="!loading" class="empty">
         <span class="es-icon"><AppIcon name="sparkles" :size="26" /></span>
         <div class="empty-logo">流影 Flux</div>
-        <p>没有匹配的图片</p>
-        <button class="btn" @click="showFilter = true">调整筛选</button>
+        <p>{{ loadError ? '图库数据加载失败，请重试' : data.photos.length ? '没有匹配的图片' : '暂无图库数据' }}</p>
+        <button v-if="loadError || !data.photos.length" class="btn" type="button" @click="load({ manual: true })">
+          <AppIcon name="refresh" :size="15" /> {{ refreshing ? '正在刷新…' : '重新加载' }}
+        </button>
+        <button v-else class="btn" @click="showFilter = true">调整筛选</button>
       </div>
     </div>
 
@@ -486,6 +588,55 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <style scoped>
 .gallery { position: relative; height: 100%; background: #000; overflow: hidden; }
+
+/* ---------- 下拉刷新与加载反馈 ---------- */
+.pull-tip {
+  position: absolute;
+  left: 50%;
+  top: calc(56px + var(--safe-top));
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-strong);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.pull-tip.dragging { transition: opacity 0.1s ease; }
+.pull-tip.ready { border-color: rgba(255, 45, 85, 0.5); color: #ffb3c0; }
+.pull-tip .spin { animation: flux-pull-spin 0.8s linear infinite; }
+.loading-state {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-bottom: var(--tabbar-space);
+  color: var(--text-2);
+  font-size: 13px;
+  pointer-events: none;
+}
+.loading-state p { margin: 0; }
+.spinner {
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: flux-pull-spin 0.8s linear infinite;
+}
+@keyframes flux-pull-spin { to { transform: rotate(360deg); } }
 
 /* ---------- 悬浮顶部工具条 ---------- */
 .toolbar {
@@ -605,6 +756,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
 }
 .loader, .empty-inline { text-align: center; color: var(--text-3); font-size: 12px; padding: 18px 0; }
+.empty-inline p { margin: 0 0 8px; }
 
 /* ---------- 全屏单图：整屏舞台 + 悬浮层 ---------- */
 .gfeed { position: absolute; inset: 0; z-index: 1; background: #000; user-select: none; overflow: hidden; }
