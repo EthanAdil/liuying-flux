@@ -22,6 +22,11 @@ const showTabbar = computed(
   () => route.path === '/' || route.path === '/gallery' || route.path === '/menu',
 )
 
+// 双击一级导航项触发对应页刷新（由当前页面监听执行，避免与切图手势冲突）
+function onTabDoubleClick(path) {
+  window.dispatchEvent(new CustomEvent('flux:nav-refresh', { detail: { path } }))
+}
+
 watch(() => route.path, (path) => updateStore.setRoute(path), { immediate: true })
 
 onMounted(async () => {
@@ -55,6 +60,7 @@ onBeforeUnmount(() => updateStore.dispose())
         :to="t.to"
         exact-active-class="active"
         :aria-label="t.label"
+        @dblclick="onTabDoubleClick(t.to)"
       >
         <AppIcon :name="t.icon" :size="18" :stroke="1.7" />
         <span>{{ t.label }}</span>

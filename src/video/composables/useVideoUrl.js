@@ -7,12 +7,26 @@ import { videoFileUrl } from '../services/videoStorage'
  * - 引用归零或组件卸载时统一撤销对象 URL，避免泄漏
  */
 const entries = new Map()
+// 保留最近少量无引用对象 URL，切到下一个视频时直接复用，避免重新读取 OPFS 造成黑屏/卡顿
+const WARM_LIMIT = 2
+
+function evictWarm() {
+  for (const [k, e] of entries) {
+    if (entries.size <= WARM_LIMIT) break
+    if (e.refs > 0) continue
+    entries.delete(k)
+    e.promise.then((url) => {
+      if (url) URL.revokeObjectURL(url)
+    })
+  }
+}
 
 function acquire(key, path) {
   let entry = entries.get(key)
   if (!entry) {
     entry = { refs: 0, promise: videoFileUrl(path).catch(() => '') }
     entries.set(key, entry)
+    evictWarm()
   }
   entry.refs++
   return entry
@@ -23,10 +37,23 @@ function release(key) {
   if (!entry) return
   entry.refs--
   if (entry.refs > 0) return
-  entries.delete(key)
-  entry.promise.then((url) => {
-    if (url) URL.revokeObjectURL(url)
-  })
+  if (entries.size > WARM_LIMIT) {
+    entries.delete(key)
+    entry.promise.then((url) => {
+      if (url) URL.revokeObjectURL(url)
+    })
+  } else {
+    evictWarm()
+  }
+}
+
+/** 预热下一个视频的对象 URL（无引用缓存，超出上限时自动淘汰并撤销） */
+export function prefetchVideoUrl(path, revision) {
+  if (!path) return
+  const key = `${path}@${revision ?? ''}`
+  if (entries.has(key)) return
+  entries.set(key, { refs: 0, promise: videoFileUrl(path).catch(() => '') })
+  evictWarm()
 }
 
 /**

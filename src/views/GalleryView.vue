@@ -311,11 +311,19 @@ watch(filtered, () => {
   if (view.value === 'full') advance()
 })
 
+function onNavRefresh(e) {
+  if (e.detail?.path === '/gallery') load({ manual: true })
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
+  window.addEventListener('flux:nav-refresh', onNavRefresh)
   await load()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('flux:nav-refresh', onNavRefresh)
+})
 </script>
 
 <template>

@@ -24,6 +24,8 @@ const props = defineProps({
   autoplay: { type: Boolean, default: false },
   initialMuted: { type: Boolean, default: true },
   loop: { type: Boolean, default: true },
+  /** metadata / auto：默认 auto 提前缓冲，降低起播等待与播放中断 */
+  preload: { type: String, default: 'auto' },
   tapDelay: { type: Number, default: 260 },
   /** 外部控制控件显隐（混合刷图流使用），默认 false 时由内部单击切换 */
   controlled: { type: Boolean, default: false },
@@ -594,7 +596,7 @@ onBeforeUnmount(() => {
       :poster="poster || undefined"
       playsinline
       webkit-playsinline
-      preload="metadata"
+      :preload="preload"
       :muted="muted"
       :loop="loopInner"
       @loadedmetadata="onLoadedMetadata"

@@ -13,7 +13,7 @@ import LikeHeart from '@/components/LikeHeart.vue'
 import VideoCompressSheet from '../components/VideoCompressSheet.vue'
 import VideoIcon from '../components/VideoIcon.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
-import { useVideoUrl } from '../composables/useVideoUrl'
+import { prefetchVideoUrl, useVideoUrl } from '../composables/useVideoUrl'
 import { formatBytes, formatDuration } from '../media/videoMedia'
 import { recordMediaEvent } from '@/services/media/mediaEvents'
 import { videoFeedKey } from '@/services/media/feedKeys'
@@ -336,6 +336,13 @@ watch(
     loadVideoTags()
   },
 )
+// 预热播放列表中的下一个视频，上下滑切换时减少等待与黑屏
+watch([() => current.value?.id, () => playlist.value.length], () => {
+  const list = playlist.value
+  const idx = list.findIndex((v) => v.id === current.value?.id)
+  const next = list[idx + 1]
+  if (next?.fileHandle) prefetchVideoUrl(next.fileHandle)
+})
 // 压缩替换原文件后重置本次播放统计，避免把旧文件观看时长带入新文件
 watch(
   () => current.value?.fileHandle,

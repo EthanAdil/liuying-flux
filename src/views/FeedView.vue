@@ -14,13 +14,14 @@ import LikeHeart from '@/components/LikeHeart.vue'
 import HeartBurst from '@/components/HeartBurst.vue'
 import MediaStage from '@/components/MediaStage.vue'
 import { useCriticalTask } from '@/composables/useCriticalTask'
+import { prefetchVideoUrl } from '@/video/composables/useVideoUrl'
 
 const store = useAppStore()
 const videoStore = useVideoStore()
 const { show } = useToast()
 
-// 媒体全屏展示，文字与操作以轻量浮层贴在边缘；单击切换显隐，双击喜欢
-const chromeVisible = ref(true)
+// 默认沉浸式全屏展示，切图保持隐藏，仅单击画面显隐浮层
+const chromeVisible = ref(false)
 const sheetOpen = ref(false)
 const sheetEdit = ref(false)
 const sheetFocus = ref('')
@@ -30,7 +31,7 @@ const bursts = ref([])
 let burstSeq = 0
 
 // 首次进入的手势引导
-const HINT_KEY = 'flux.feed.hint.v3'
+const HINT_KEY = 'flux.feed.hint.v4'
 const hintVisible = ref(false)
 let hintTimer = 0
 
@@ -64,7 +65,6 @@ const controller = useFeedController({
       closeSheet()
     },
     onSwitched: () => {
-      chromeVisible.value = true
       loadTags()
     },
   },
@@ -195,8 +195,35 @@ async function toggleFav() {
   }
 }
 
+// 双击底栏「刷图」时重载图片/视频库并重建队列，修复冷启动偶尔为空的问题
+let refreshing = false
+async function refreshFromNav() {
+  if (refreshing) return
+  refreshing = true
+  try {
+    await store.initialize()
+    await Promise.all([store.loadImages(), store.loadTags()])
+    await videoStore.initialize()
+    await videoStore.loadVideos()
+    store.syncExternalFeedKeys(videoStore.videos.map((v) => videoFeedKey(v.id)))
+    await store.resetFeed(store.feedMode)
+    setActive(store.nextImage() ?? null)
+    chromeVisible.value = false
+    await loadTags()
+    show(activeId.value == null ? '已刷新，暂无内容' : '已刷新刷图队列')
+  } catch {
+    show('刷新失败，请重试')
+  } finally {
+    refreshing = false
+  }
+}
+function onNavRefresh(e) {
+  if (e.detail?.path === '/') refreshFromNav()
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
+  window.addEventListener('flux:nav-refresh', onNavRefresh)
   try {
     await store.initialize()
   } catch {
@@ -222,8 +249,18 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('flux:nav-refresh', onNavRefresh)
   window.clearTimeout(hintTimer)
 })
+// 预热队列中的下一个视频，切到视频项时可直接复用对象 URL，减少等待与黑屏
+watch([activeId, () => store.feed.length], () => {
+  const idx = store.feed.indexOf(activeId.value ?? -1)
+  const nextId = idx >= 0 ? store.feed[idx + 1] : store.feed[0]
+  if (!isVideoFeedKey(nextId)) return
+  const rec = videoStore.records.find((v) => v.id === videoIdFromFeedKey(nextId))
+  if (rec?.fileHandle) prefetchVideoUrl(rec.fileHandle)
+})
+
 watch(
   [() => store.images.length, () => videoStore.videos.length],
   async () => {
@@ -302,7 +339,7 @@ watch(
       <Transition name="hint">
         <div v-if="hintVisible" class="hint" @click="dismissHint">
           <AppIcon name="arrowUp" :size="16" />
-          上滑切换 · 双击喜欢 · 长按倍速 · 左右拖动调进度
+          单击显隐浮层 · 上滑切换 · 双击喜欢 · 长按倍速 · 左右拖动调进度
         </div>
       </Transition>
 
