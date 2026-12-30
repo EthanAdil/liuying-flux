@@ -32,8 +32,19 @@ jobs:
       - name: Unit tests
         run: npm test
       - name: Refresh gallery metadata
+        id: refresh-gallery
         run: node scripts/fetch-gallery.mjs
         continue-on-error: true # 抓取失败时沿用仓库内已有的 gallery.json
+      - name: Alert on gallery fetch failure
+        if: always() && steps.refresh-gallery.outcome == 'failure'
+        run: |
+          MSG='发现图库元数据抓取失败，本次部署沿用仓库内已有 public/gallery.json，数据可能过时；下次定时任务（每日 UTC 02:00）会重试。'
+          echo "::warning::$MSG"
+          if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+            printf '## ⚠️ 发现图库元数据抓取失败\n\n%s\n\n' "$MSG" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Check gallery metadata freshness
+        run: node scripts/fetch-gallery.mjs --check-only
       - name: Build
         env:
           # 项目站点：Vite base 需为 /<仓库名>/；若仓库名为 <账号>.github.io（根站点）则设为 /

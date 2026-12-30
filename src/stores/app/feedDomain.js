@@ -1,12 +1,12 @@
-// 刷图队列领域模块（S7 拆分）：从 app store 抽离队列、模式、分段补货与轮次指标。
+// 刷图队列领域模块（S7 拆分）：从 app store 抽离队列、模式与轮次指标。
 // 仅负责刷图编排，不直接访问 IndexedDB；媒体解析/仓储读取通过外部依赖注入。
 
 import { ref } from 'vue'
 import { buildFeed, ShuffleBag } from '@/services/recommender'
 
 export const FEED_MODE_KEY = 'flux.feed.mode'
-export const FEED_REFRESH_EVERY = 12 // 个性模式每看若干项后，用最新反馈重排未看余量
-export const FEED_KEEP_AHEAD = 2 // 重排时保留紧邻的 2 项，避免打断当前心流
+// 队列生成后在本次浏览中固定：上下滑动只按既有顺序推进，仅在显式刷新/切换模式/轮次取尽时重建
+export const FEED_REFRESH_EVERY = 0
 
 export function readFeedMode() {
   try {
@@ -32,11 +32,10 @@ export function createRoundMetrics() {
 
 /**
  * @param {Object} deps
- * @param {() => Promise<Set<any>>} deps.getLiveFeedIds 异步获取全部有效媒体键（图片 + 视频）
  * @param {() => Set<any>} deps.getLiveIdsSync 同步获取有效媒体键（用于 pendingFeed 消费）
  * @param {() => any[]} deps.getFallbackIds 队列为空时回退的图片 id
  */
-export function createFeedDomain({ getLiveFeedIds, getLiveIdsSync, getFallbackIds } = {}) {
+export function createFeedDomain({ getLiveIdsSync, getFallbackIds } = {}) {
   const feed = ref([])
   const feedMode = ref(readFeedMode())
   const bag = ref(null)
@@ -45,8 +44,6 @@ export function createFeedDomain({ getLiveFeedIds, getLiveIdsSync, getFallbackId
 
   let lastEventTagIds = null
   let feedEpoch = 0
-  let feedRefreshPromise = null
-  let lastFeedRefreshLen = 0
 
   function bumpEpoch() {
     feedEpoch++
@@ -83,42 +80,11 @@ export function createFeedDomain({ getLiveFeedIds, getLiveIdsSync, getFallbackId
   }
 
   /**
-   * 分段补货：个性模式每看若干项后，用最新行为重新打分并替换未看余量；
-   * 保留紧邻的 FEED_KEEP_AHEAD 项，且异步构建期间若队列已推进则放弃本次结果，避免跳变。
+   * 浏览中不再重排已生成队列（保留兼容入口）：上下滑动顺序固定，
+   * 新反馈只在下次 resetFeed（刷新 / 切换模式 / 轮次取尽）时生效。
    */
   async function maybeRefreshFeed() {
-    if (feedMode.value !== 'personal') return false
-    if (feedRefreshPromise) return false
-    const bagRef = bag.value
-    if (!bagRef) return false
-    if (feed.value.length - lastFeedRefreshLen < FEED_REFRESH_EVERY) return false
-    const remaining = bagRef.remaining()
-    if (remaining.length <= FEED_KEEP_AHEAD + 1) return false
-
-    const epoch = feedEpoch
-    const keep = remaining.slice(0, FEED_KEEP_AHEAD)
-    const rerankIds = remaining.slice(FEED_KEEP_AHEAD)
-    feedRefreshPromise = (async () => {
-      try {
-        const fresh = await buildFeed('personal', { onlyIds: rerankIds })
-        if (epoch !== feedEpoch || bag.value !== bagRef) return false
-        const live = getLiveFeedIds ? await getLiveFeedIds() : new Set()
-        const seen = new Set()
-        const nextQueue = [...keep, ...fresh].filter((id) => {
-          if (!live.has(id) || seen.has(id)) return false
-          seen.add(id)
-          return true
-        })
-        bagRef.replaceRemaining(nextQueue)
-        lastFeedRefreshLen = feed.value.length
-        return true
-      } catch {
-        return false
-      } finally {
-        feedRefreshPromise = null
-      }
-    })()
-    return feedRefreshPromise
+    return false
   }
 
   async function resetFeed(mode = feedMode.value) {
@@ -129,7 +95,6 @@ export function createFeedDomain({ getLiveFeedIds, getLiveIdsSync, getFallbackId
       /* 忽略隐私模式下的存储失败 */
     }
     const epoch = ++feedEpoch
-    lastFeedRefreshLen = 0
     resetRoundMetrics()
     const ids = await buildFeed(mode)
     if (epoch !== feedEpoch) return
@@ -181,7 +146,6 @@ export function createFeedDomain({ getLiveFeedIds, getLiveIdsSync, getFallbackId
       first = bag.value.next()
       if (first !== undefined) feed.value.push(first)
     }
-    lastFeedRefreshLen = feed.value.length
     return first ?? null
   }
 

@@ -3,11 +3,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useToast } from '@/composables/useToast'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { BASE_URL } from '@/config'
+import { GALLERY_STALE_DAYS, formatGalleryDate, getGalleryFreshness } from '@/services/galleryFreshness'
 import AppIcon from '@/components/AppIcon.vue'
 import ZoomableImage from '@/components/ZoomableImage.vue'
 
 const { show } = useToast()
 const data = ref({ photos: [], fetchedAt: '', source: '' })
+const freshness = computed(() => getGalleryFreshness(data.value.fetchedAt))
 const loading = ref(true)
 const refreshing = ref(false)
 const loadError = ref('')
@@ -379,6 +381,13 @@ onBeforeUnmount(() => {
     <div class="toolbar" :class="{ hidden: view === 'full' && !chromeVisible }">
       <div class="tools">
         <span class="count">{{ filtered.length }} 张</span>
+        <button
+          v-if="freshness.stale"
+          class="stale-badge"
+          type="button"
+          :title="`元数据超过 ${GALLERY_STALE_DAYS} 天未更新或日期未知，可能已过时；点击查看数据日期`"
+          @click="showFilter = true"
+        >数据可能过时</button>
         <div class="seg">
           <button :class="{ on: view === 'grid' }" @click="setView('grid')">
             <AppIcon name="grid" :size="14" />
@@ -554,7 +563,12 @@ onBeforeUnmount(() => {
         </div>
         <p class="muted">
           图片直链显示，来自 <a :href="data.source" target="_blank" rel="noopener">来源站</a>，仅供个人浏览，版权归原作者。
-          <span v-if="data.fetchedAt">更新于 {{ new Date(data.fetchedAt).toLocaleDateString() }}</span>
+          <span v-if="data.fetchedAt">更新于 {{ formatGalleryDate(data.fetchedAt) }}</span>
+          <span v-else>数据日期未知</span>
+          <span v-if="freshness.stale" class="stale-inline">
+            · 数据可能过时（{{ freshness.valid ? `已 ${freshness.ageDays} 天未更新` : '缺少有效日期' }}，超过 {{ GALLERY_STALE_DAYS }} 天阈值）
+          </span>
+          <br />元数据按日低频抓取，抓取失败时沿用上次数据；图片为外站直链，显示依赖来源站可用性。
         </p>
         <div class="search-box">
           <AppIcon name="search" :size="17" />
@@ -730,6 +744,17 @@ onBeforeUnmount(() => {
   text-shadow: 0 1px 5px rgba(0, 0, 0, 0.6);
   white-space: nowrap;
 }
+.stale-badge {
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 176, 32, 0.5);
+  border-radius: 999px;
+  background: rgba(92, 56, 10, 0.68);
+  color: var(--warn);
+  font-size: 11px;
+  white-space: nowrap;
+  backdrop-filter: blur(8px);
+}
+.stale-inline { color: var(--warn); }
 .seg {
   display: inline-flex;
   align-items: center;

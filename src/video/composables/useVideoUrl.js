@@ -7,8 +7,8 @@ import { videoFileUrl } from '../services/videoStorage'
  * - 引用归零或组件卸载时统一撤销对象 URL，避免泄漏
  */
 const entries = new Map()
-// 保留最近少量无引用对象 URL，切到下一个视频时直接复用，避免重新读取 OPFS 造成黑屏/卡顿
-const WARM_LIMIT = 2
+// 保留最近 4 个无引用对象 URL（含封面），上下滑来回切换时直接复用，避免重复读 OPFS 造成等待
+const WARM_LIMIT = 4
 
 function evictWarm() {
   for (const [k, e] of entries) {

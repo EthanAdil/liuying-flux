@@ -135,7 +135,7 @@ function cancel() {
           </button>
         </div>
         <p class="muted small compress-note">
-          按长边不超过 {{ selected.maxEdge }}px 等比输出（不放大），目标视频码率约 1.2Mbps～16Mbps、音频 192kbps，并跟随原片帧率采集；仅当压缩成功且体积变小时替换原视频，否则保留原视频。
+          按长边不超过 {{ selected.maxEdge }}px 等比输出（不放大），目标视频码率约 2Mbps～32Mbps、音频 256kbps，高质量平滑采样并跟随原片帧率采集；仅当压缩成功且体积变小时替换原视频，否则保留原视频。
         </p>
       </template>
 

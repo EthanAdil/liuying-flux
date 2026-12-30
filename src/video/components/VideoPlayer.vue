@@ -23,6 +23,8 @@ const props = defineProps({
   active: { type: Boolean, default: true },
   autoplay: { type: Boolean, default: false },
   initialMuted: { type: Boolean, default: true },
+  /** 外部共享静音状态；非 null 时覆盖 initialMuted，并在切换声音时回写 */
+  muted: { type: Boolean, default: null },
   loop: { type: Boolean, default: true },
   /** metadata / auto：默认 auto 提前缓冲，降低起播等待与播放中断 */
   preload: { type: String, default: 'auto' },
@@ -35,7 +37,7 @@ const props = defineProps({
   /** 单击画面切换播放/暂停，并以极简提示代替大播放按钮 */
   tapToPause: { type: Boolean, default: false },
 })
-const emit = defineEmits(['tap', 'double-tap', 'ended', 'state', 'progress'])
+const emit = defineEmits(['tap', 'double-tap', 'ended', 'state', 'progress', 'update:muted'])
 
 const LONG_PRESS_DELAY = 350
 
@@ -43,10 +45,12 @@ const stageEl = ref(null)
 const videoEl = ref(null)
 // 显式状态：idle | loading | playing | paused | ended | error
 const state = ref('idle')
-const muted = ref(props.initialMuted)
+const isMuted = ref(props.muted == null ? props.initialMuted : props.muted)
 const controlsVisible = ref(true)
 const autoplayBlocked = ref(false)
 const buffering = ref(false)
+// 封面平滑过渡到首帧：首帧绘制完成前用封面托底，避免切视频瞬间黑屏闪烁
+const firstFrameReady = ref(false)
 const errorMessage = ref('')
 const currentTime = ref(0)
 const duration = ref(0)
@@ -124,14 +128,14 @@ function clearTapPauseHint() {
   tapPauseHint.value = false
 }
 
-/** 单击确认后闪现一枚低透明度小图标并自动淡出，避免大按钮遮挡画面 */
+/** 单击确认后短暂显示半透明播放圆钮并自动淡出，醒目但不加全屏遮罩 */
 function showTapPauseHint() {
   tapPauseHint.value = true
   if (tapPauseTimer) window.clearTimeout(tapPauseTimer)
   tapPauseTimer = window.setTimeout(() => {
     tapPauseTimer = 0
     tapPauseHint.value = false
-  }, 900)
+  }, 1200)
 }
 
 /** 抬手即执行播放/暂停；返回是否处于暂停，供消歧窗口结束后同步提示与浮层 */
@@ -347,7 +351,7 @@ async function attemptPlay() {
   if (!el || !props.src || state.value === 'error') return
   errorMessage.value = ''
   try {
-    el.muted = muted.value
+    el.muted = isMuted.value
     const result = el.play()
     if (result && typeof result.then === 'function') await result
   } catch {
@@ -374,6 +378,7 @@ function resetPlayback() {
   errorMessage.value = ''
   autoplayBlocked.value = false
   buffering.value = false
+  firstFrameReady.value = false
   controlsVisible.value = true
   autoplayAttempted = false
   resumeOnActive = false
@@ -416,6 +421,7 @@ function onTimeUpdate() {
   }
   lastTime = ct
   currentTime.value = ct
+  if (!firstFrameReady.value && el.readyState >= 2) firstFrameReady.value = true
   if (!duration.value && Number.isFinite(el.duration)) duration.value = el.duration
   emitProgress()
 }
@@ -429,6 +435,7 @@ function onPlay() {
 
 function onPlaying() {
   buffering.value = false
+  firstFrameReady.value = true
 }
 
 function onPause() {
@@ -510,8 +517,8 @@ function retry() {
 }
 
 function onToggleMute() {
-  muted.value = !muted.value
-  if (videoEl.value) videoEl.value.muted = muted.value
+  isMuted.value = !isMuted.value
+  emit('update:muted', isMuted.value)
 }
 
 function onSeekStart() {
@@ -609,7 +616,13 @@ watch(
   },
 )
 
-watch(muted, (value) => {
+watch(
+  () => props.muted,
+  (value) => {
+    if (value != null && value !== isMuted.value) isMuted.value = value
+  },
+)
+watch(isMuted, (value) => {
   if (videoEl.value) videoEl.value.muted = value
 })
 watch(
@@ -661,8 +674,9 @@ onBeforeUnmount(() => {
       :poster="poster || undefined"
       playsinline
       webkit-playsinline
+      decoding="async"
       :preload="preload"
-      :muted="muted"
+      :muted="isMuted"
       :loop="loopInner"
       @loadedmetadata="onLoadedMetadata"
       @durationchange="onDurationChange"
@@ -675,6 +689,17 @@ onBeforeUnmount(() => {
       @canplay="onCanPlay"
       @error="onError"
     ></video>
+
+    <Transition name="vp-poster">
+      <img
+        v-if="poster && !firstFrameReady"
+        class="vp-poster"
+        :src="poster"
+        alt=""
+        aria-hidden="true"
+        draggable="false"
+      />
+    </Transition>
 
     <div v-if="state === 'loading' || buffering" class="vp-loading" aria-hidden="true">
       <VideoIcon name="spinner" :size="32" class="vp-spin" />
@@ -691,14 +716,14 @@ onBeforeUnmount(() => {
       <span v-if="autoplayBlocked" class="vp-big-tip">点击播放</span>
     </button>
 
-    <!-- 单击暂停的极简提示：无遮罩、不铺大圆钮，短暂显形后自动淡出，画面始终为主 -->
+    <!-- 单击暂停提示：清晰可见的半透明播放圆钮，无全屏遮罩，短暂显形后自动淡出 -->
     <Transition name="vp-pause-hint">
       <div
         v-if="tapToPause && (tapPauseHint || autoplayBlocked)"
         class="vp-tap-pause"
         aria-hidden="true"
       >
-        <VideoIcon name="play" :size="22" />
+        <span class="vp-tap-pause-circle"><VideoIcon name="play" :size="30" /></span>
         <span v-if="autoplayBlocked" class="vp-tap-pause-tip">点击播放</span>
       </div>
     </Transition>
@@ -753,11 +778,11 @@ onBeforeUnmount(() => {
         <button
           class="vp-btn"
           type="button"
-          :aria-label="muted ? '取消静音' : '静音'"
-          :title="muted ? '取消静音' : '静音'"
+          :aria-label="isMuted ? '取消静音' : '静音'"
+          :title="isMuted ? '取消静音' : '静音'"
           @click="onToggleMute"
         >
-          <VideoIcon :name="muted ? 'mute' : 'volume'" :size="19" />
+          <VideoIcon :name="isMuted ? 'mute' : 'volume'" :size="19" />
         </button>
         <span class="vp-time">
           {{ formatDuration(currentTime * 1000) }} / {{ formatDuration(duration * 1000) }}
@@ -822,12 +847,27 @@ onBeforeUnmount(() => {
   height: 100%;
   max-height: 100%;
   object-fit: contain;
+  object-position: center;
   background: #000;
   display: block;
   /* 指针事件统一由外层舞台处理，避免移动端 video 原生手势抢占导致滑动/点击失效 */
   pointer-events: none;
   -webkit-user-drag: none;
 }
+.vp-poster {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  background: #000;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+.vp-poster-leave-active { transition: opacity 0.24s ease; }
+.vp-poster-leave-to { opacity: 0; }
 .vp-loading {
   position: absolute;
   inset: 0;
@@ -836,6 +876,18 @@ onBeforeUnmount(() => {
   place-items: center;
   color: #fff;
   pointer-events: none;
+}
+.vp-loading::before {
+  content: '';
+  position: absolute;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: rgba(14, 14, 20, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 20px rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 .vp-spin { animation: vp-spin 0.9s linear infinite; }
 @keyframes vp-spin { to { transform: rotate(360deg); } }
@@ -863,9 +915,10 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: rgba(14, 14, 20, 0.62);
   border: 1px solid rgba(255, 255, 255, 0.24);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  transition: transform 0.14s ease, background 0.15s ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 10px 30px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(12px) saturate(1.3);
+  -webkit-backdrop-filter: blur(12px) saturate(1.3);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.15s ease;
 }
 .vp-big-play:active .vp-big-circle { transform: scale(0.93); background: rgba(14, 14, 20, 0.8); }
 .vp-big-tip {
@@ -884,25 +937,36 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  color: rgba(255, 255, 255, 0.72);
-  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.55));
+  gap: 8px;
+  color: #fff;
   pointer-events: none;
 }
-.vp-tap-pause .app-icon { opacity: 0.72; }
+.vp-tap-pause-circle {
+  width: 60px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(10, 10, 16, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 22px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(10px) saturate(1.25);
+  -webkit-backdrop-filter: blur(10px) saturate(1.25);
+}
+.vp-tap-pause .app-icon { margin-left: 2px; }
 .vp-tap-pause-tip {
   padding: 3px 10px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.28);
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.78);
+  background: rgba(0, 0, 0, 0.42);
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.9);
 }
 .vp-pause-hint-enter-active, .vp-pause-hint-leave-active {
-  transition: opacity 0.28s ease, transform 0.28s ease;
+  transition: opacity 0.26s cubic-bezier(0.22, 1, 0.36, 1), transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .vp-pause-hint-enter-from, .vp-pause-hint-leave-to {
   opacity: 0;
-  transform: translate(-50%, -50%) scale(0.92);
+  transform: translate(-50%, -50%) scale(0.94);
 }
 
 .vp-boost {
@@ -988,8 +1052,8 @@ onBeforeUnmount(() => {
   bottom: 0;
   z-index: 3;
   padding: 26px 12px calc(10px + var(--safe-bottom));
-  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.78) 100%);
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.42) 42%, rgba(0, 0, 0, 0.86) 100%);
+  transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .vp.controls-hidden .vp-controls {
   opacity: 0;
@@ -1071,6 +1135,13 @@ onBeforeUnmount(() => {
   background: transparent;
   color: #fff;
   transition: background 0.15s ease, transform 0.14s ease;
+}
+@media (hover: hover) {
+  .vp-btn:hover, .vp-rate-btn:hover { background: rgba(255, 255, 255, 0.16); }
+}
+.vp-btn:focus-visible, .vp-rate-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.72);
+  outline-offset: 2px;
 }
 .vp-btn:active { background: rgba(255, 255, 255, 0.14); transform: scale(0.94); }
 .vp-btn.on { color: var(--accent-2); }

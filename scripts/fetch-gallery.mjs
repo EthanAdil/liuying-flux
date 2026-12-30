@@ -13,13 +13,16 @@
  *   可用返回的 id 继续向前链式翻页，逐条累积到目标数量。
  * - 请求间加延迟，控制总量（默认目标 150 条、上限 240 次请求）。
  */
+import { appendFileSync, readFileSync } from 'node:fs'
 import { writeFile, mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { formatGalleryFreshnessNotice } from '../src/services/galleryFreshness.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 const OUT = resolve(ROOT, 'public/gallery.json')
+const CHECK_ONLY = process.argv.includes('--check-only')
 
 const ORIGIN = 'https://www.picllery.com'
 const UA = 'Mozilla/5.0 (compatible; FluxGallery/1.0; personal use)'
@@ -137,7 +140,33 @@ async function main() {
   console.log(`✓ 写入 ${OUT}，共 ${photos.length} 条（请求 ${requests} 次）`)
 }
 
-main().catch((e) => {
-  console.error('抓取失败:', e)
-  process.exitCode = 1
-})
+function warn(message) {
+  if (process.env.GITHUB_ACTIONS === 'true') console.log(`::warning::${message}`)
+  else console.warn(`⚠ ${message}`)
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### ⚠️ ${message}\n\n`)
+  }
+}
+
+/** 仅检查现有 gallery.json 的新鲜度，不发起网络请求；供 CI 在抓取后标记陈旧数据 */
+function checkFreshness() {
+  let payload
+  try {
+    payload = JSON.parse(readFileSync(OUT, 'utf-8'))
+  } catch (e) {
+    warn(`无法读取现有 public/gallery.json 以核对元数据日期：${e.message}`)
+    return
+  }
+  const notice = formatGalleryFreshnessNotice(payload?.fetchedAt)
+  if (notice) warn(notice)
+  else console.log('✓ 发现图库元数据在新鲜度阈值内')
+}
+
+if (CHECK_ONLY) {
+  checkFreshness()
+} else {
+  main().catch((e) => {
+    console.error('抓取失败:', e)
+    process.exitCode = 1
+  })
+}

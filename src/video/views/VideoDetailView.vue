@@ -13,6 +13,7 @@ import LikeHeart from '@/components/LikeHeart.vue'
 import VideoCompressSheet from '../components/VideoCompressSheet.vue'
 import VideoIcon from '../components/VideoIcon.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
+import { useVideoSound } from '../composables/useVideoSound'
 import { prefetchVideoUrl, useVideoUrl } from '../composables/useVideoUrl'
 import { formatBytes, formatDuration } from '../media/videoMedia'
 import { recordMediaEvent } from '@/services/media/mediaEvents'
@@ -61,6 +62,7 @@ const currentPath = computed(() =>
 const posterPath = computed(() => current.value?.posterPath || '')
 const { url: videoUrl } = useVideoUrl(currentPath)
 const { url: posterUrl } = useVideoUrl(posterPath)
+const { muted, setMuted } = useVideoSound()
 
 const title = computed(
   () => current.value?.caption || current.value?.captionCandidate || current.value?.originalName || '视频',
@@ -342,12 +344,14 @@ watch(
     loadVideoTags()
   },
 )
-// 预热播放列表中的下一个视频，上下滑切换时减少等待与黑屏
+// 预热播放列表中的前后视频与封面，上下滑切换时减少等待与黑屏
 watch([() => current.value?.id, () => playlist.value.length], () => {
   const list = playlist.value
   const idx = list.findIndex((v) => v.id === current.value?.id)
-  const next = list[idx + 1]
-  if (next?.fileHandle) prefetchVideoUrl(next.fileHandle)
+  for (const item of [list[idx + 1], list[idx - 1]]) {
+    if (item?.fileHandle) prefetchVideoUrl(item.fileHandle)
+    if (item?.posterPath) prefetchVideoUrl(item.posterPath)
+  }
 })
 // 压缩替换原文件后重置本次播放统计，避免把旧文件观看时长带入新文件
 watch(
@@ -405,11 +409,12 @@ onBeforeUnmount(() => {
         :active="!isOverlayOpen"
         loop
         autoplay
-        :initial-muted="true"
+        :muted="muted"
         drag-seek
         tap-to-pause
         controlled
         :visible="chromeVisible"
+        @update:muted="setMuted"
         @tap="onPlayerTap"
         @double-tap="onPlayerDoubleTap"
         @progress="onPlayerProgress"
@@ -596,8 +601,8 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 10px;
   padding: calc(8px + var(--safe-top)) 12px 14px;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.62), transparent);
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.68), rgba(0, 0, 0, 0.16) 65%, transparent);
+  transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .vd-top.hidden { opacity: 0; transform: translateY(-6px); pointer-events: none; }
 .vd-btn {
@@ -611,6 +616,7 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--glass);
   color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(0, 0, 0, 0.24);
   backdrop-filter: blur(16px) saturate(1.4);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
   transition: background 0.15s ease, transform 0.14s ease;
@@ -621,7 +627,10 @@ onBeforeUnmount(() => {
   padding: 4px 11px;
   border-radius: 999px;
   background: rgba(0, 0, 0, 0.45);
-  color: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: rgba(255, 255, 255, 0.92);
   font-size: 12px;
   letter-spacing: 0.3px;
   font-variant-numeric: tabular-nums;
@@ -647,6 +656,7 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--glass);
   color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(0, 0, 0, 0.24);
   backdrop-filter: blur(16px) saturate(1.4);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
   transition: transform 0.14s ease, background 0.15s ease;
@@ -695,6 +705,9 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: rgba(20, 20, 26, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   color: #fff;
   font-size: 12.5px;
   white-space: nowrap;

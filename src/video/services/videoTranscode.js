@@ -23,11 +23,11 @@ export function chooseTranscodeProfile({ width, height, maxEdge = 4320 } = {}) {
   const even = (v) => Math.max(2, Math.round(v / 2) * 2)
   const targetW = even(srcW * scale)
   const targetH = even(srcH * scale)
-  // 目标码率约 4 bps/像素，钳制在 1.2Mbps ~ 16Mbps，优先保留细节与高运动画面
+  // 目标码率约 6 bps/像素，钳制在 2Mbps ~ 32Mbps，优先保留细节、纹理与高运动画面
   const videoBitsPerSecond = Math.round(
-    Math.min(16_000_000, Math.max(1_200_000, targetW * targetH * 4)),
+    Math.min(32_000_000, Math.max(2_000_000, targetW * targetH * 6)),
   )
-  return { width: targetW, height: targetH, videoBitsPerSecond, audioBitsPerSecond: 192_000 }
+  return { width: targetW, height: targetH, videoBitsPerSecond, audioBitsPerSecond: 256_000 }
 }
 
 /** 选择浏览器支持的 WebM 录制编码（优先 VP9 + Opus，回退 VP8 / 裸 WebM） */
@@ -129,8 +129,11 @@ export async function transcodeVideoToWebm(file, { maxEdge = 4320, onProgress, s
     const canvas = document.createElement('canvas')
     canvas.width = profile.width
     canvas.height = profile.height
-    const ctx = canvas.getContext('2d')
+    const ctx = canvas.getContext('2d', { alpha: false })
     if (!ctx) throw new Error('无法创建画布上下文')
+    // 缩放采样使用高质量平滑，避免降分辨率时边缘锯齿与细节糊化
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
 
     // 音频捕获：MediaElementSource 仅连接 MediaStreamDestination，不外放声音
     const AC = window.AudioContext || window.webkitAudioContext

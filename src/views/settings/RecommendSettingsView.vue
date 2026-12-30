@@ -87,7 +87,7 @@ async function onRecChange(key) {
   try {
     const safe = await saveRecSetting(key, rec.value[key])
     rec.value = { ...rec.value, [key]: safe }
-    show('参数已保存，下一轮刷图 / 分段补货时生效')
+    show('参数已保存，刷新刷图队列后生效')
   } catch (e) {
     show(e instanceof Error ? e.message : '保存参数失败')
   }
@@ -160,7 +160,7 @@ onMounted(refresh)
         参数调节
       </div>
       <p class="muted small rec-tip">
-        参数保存在本机，修改后在下一轮刷图或分段补货时生效；超出安全区间的值会自动钳制。
+        参数保存在本机，修改后刷新刷图队列（或切换模式、刷完一轮）生效；超出安全区间的值会自动钳制。
       </p>
       <div class="rec-grid">
         <div v-for="p in recBasic" :key="p.key" class="rec-item">

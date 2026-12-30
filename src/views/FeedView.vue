@@ -200,9 +200,9 @@ async function toggleFav() {
   }
 }
 
-// 双击底栏「刷图」时重载图片/视频库并重建队列，修复冷启动偶尔为空的问题
+// 重载图片/视频库并重建队列：既用于双击底栏「刷图」，也用于应用冷启动首次加载
 let refreshing = false
-async function refreshFromNav() {
+async function refreshFromNav({ silent = false } = {}) {
   if (refreshing) return
   refreshing = true
   try {
@@ -215,7 +215,7 @@ async function refreshFromNav() {
     setActive(store.nextImage() ?? null)
     chromeVisible.value = false
     await loadTags()
-    show(activeId.value == null ? '已刷新，暂无内容' : '已刷新刷图队列')
+    if (!silent) show(activeId.value == null ? '已刷新，暂无内容' : '已刷新刷图队列')
   } catch {
     show('刷新失败，请重试')
   } finally {
@@ -243,10 +243,12 @@ onMounted(async () => {
   store.syncExternalFeedKeys(videoStore.videos.map((v) => videoFeedKey(v.id)))
   const fromPending = controller.initFromPendingOrFeed()
   if (!fromPending) {
-    await store.resetFeed(store.feedMode)
-    setActive(store.nextImage() ?? null)
+    // PWA 独立应用打开时默认进入刷图主页，冷启动首屏可能读不到本机已有数据；
+    // 直接复用双击刷新那条已验证的完整重载链路，无需用户手动刷新
+    await refreshFromNav({ silent: true })
+  } else {
+    await loadTags()
   }
-  await loadTags()
   if (!localStorage.getItem(HINT_KEY)) {
     hintVisible.value = true
     hintTimer = window.setTimeout(dismissHint, 4200)
@@ -257,13 +259,16 @@ onBeforeUnmount(() => {
   window.removeEventListener('flux:nav-refresh', onNavRefresh)
   window.clearTimeout(hintTimer)
 })
-// 预热队列中的下一个视频，切到视频项时可直接复用对象 URL，减少等待与黑屏
+// 预热队列中的前后视频及封面（上下滑可直接复用对象 URL，减少等待与黑屏）
 watch([activeId, () => store.feed.length], () => {
   const idx = store.feed.indexOf(activeId.value ?? -1)
-  const nextId = idx >= 0 ? store.feed[idx + 1] : store.feed[0]
-  if (!isVideoFeedKey(nextId)) return
-  const rec = videoStore.records.find((v) => v.id === videoIdFromFeedKey(nextId))
-  if (rec?.fileHandle) prefetchVideoUrl(rec.fileHandle)
+  const neighbors = idx >= 0 ? [store.feed[idx + 1], store.feed[idx - 1]] : [store.feed[0]]
+  for (const id of neighbors) {
+    if (!isVideoFeedKey(id)) continue
+    const rec = videoStore.records.find((v) => v.id === videoIdFromFeedKey(id))
+    if (rec?.fileHandle) prefetchVideoUrl(rec.fileHandle)
+    if (rec?.posterPath) prefetchVideoUrl(rec.posterPath)
+  }
 })
 
 watch(

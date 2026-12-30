@@ -10,7 +10,8 @@
 | 技术栈 | Vue 3 + Vite 5 + Pinia + 原生 JavaScript |
 | 本地存储 | OPFS（原图/缩略图）+ IndexedDB（元数据/标签/事件/设置） |
 | 部署 | GitHub Actions → GitHub Pages（`main` 分支推送后自动构建发布） |
-| 设计文档 | `docs/` 目录（仅本地保存、不进 Git）：项目主文档、功能需求、实现方案、品牌设计、推送算法说明、视频功能方案 |
+| 主要使用形态 | **浏览器「添加到主屏幕」安装的独立应用（PWA / standalone）**，而非普通浏览器标签页；浏览器页面同样可用 |
+| 设计文档 | `docs/` 目录（仅本地保存、不进 Git）：项目主文档、推送算法说明、设计模式与架构演进；`docs/reference/` 定稿查阅文档（功能需求、实现方案、品牌设计、视频功能说明、界面方案存档） |
 
 ## 功能
 
@@ -44,8 +45,11 @@
 - 一行两列瀑布流 / 全屏单图双视图，视图偏好自动记忆；滚动到底自动加载下一批、循环洗牌持续刷新
 - 标签筛选、关键词搜索、灯箱大图、跳转来源页
 
-**PWA**
-- 可「添加到主屏幕」全屏启动，离线缓存应用外壳（图片与本地数据仍需在线/本机存储）
+**PWA（主要使用形态）**
+- **默认以「浏览器添加到主屏幕」安装的独立应用（standalone）运行**，而非浏览器标签页；Android Chrome 安装为 WebAPK、iOS Safari 添加到主屏幕，离线缓存应用外壳（图片与本地数据仍存于本机 OPFS / IndexedDB）
+- 独立应用启动默认进入「刷图」主页；首次加载会自动执行一次与双击底栏「刷图」相同的完整重载（重新读取本机图片/视频库并重建刷图队列），避免冷启动首屏为空
+- 交互设计以独立窗口为准：不依赖浏览器地址栏、右键菜单或异步 `window.open`；发现页「查看原图 / 保存」在应用内提供原图查看层，恢复系统原生长按/右键保存能力（外站直链无 CORS，无法一键写文件）
+- 视频单击暂停采用「乐观立即暂停 + 双击/滑动回滚」，暂停提示为短暂淡出的半透明播放圆钮；长按仍为 2.0x 临时倍速
 
 ## 本地运行
 
@@ -126,11 +130,12 @@ docs/           # 仅本地保存、不进 Git（项目主文档 / 算法说明 
 
 ## 归档流程（每次调整必做）
 
-1. 调整完成 → 按 `docs/tasks/archive/_TEMPLATE.md` 新建 `docs/tasks/archive/YYYY-MM-DD_<主题>.md`，写明需求、改动、验证与对应 commit。
-2. 同步 `docs/CURRENT.md`：已完成项移出，只保留未完成工作。
-3. 归档仅保存在本地，无需 `git add`；`pre-commit` 会校验本地当日归档，缺失则拒绝提交代码。
-4. 克隆后先执行一次 `git config core.hooksPath githooks` 启用本地守卫；纯 chore / 回滚等无需归档的提交用 `SKIP_ARCHIVE_CHECK=1 git commit -m "... [no-archive]"`。
-5. 可手动运行 `npm run check:archive`（提交前校验）或 `npm run audit:archive`（最近 7 天本地巡检）。
+1. 调整完成 → 按 `docs/tasks/archive/_TEMPLATE.md` 创建或更新当日唯一的 `docs/tasks/archive/YYYY-MM-DD_<当日综合主题>.md`，写明需求、改动、验证与对应 commit。
+2. 同日再次修改只在该文件追加「当日改动记录」，不新建第二个日期文件；归档规则见 `.codebuddy/rules/归档协议.mdc`，历史原文件名映射见 `docs/tasks/archive/INDEX.md`。
+3. 同步 `docs/CURRENT.md`：已完成项移出，只保留未完成工作。
+4. 归档仅保存在本地，无需 `git add`；`pre-commit` 会校验本地当日唯一归档，缺失或同日存在多个日期归档均拒绝提交代码。
+5. 克隆后先执行一次 `git config core.hooksPath githooks` 启用本地守卫；纯 chore / 回滚等无需归档的提交用 `SKIP_ARCHIVE_CHECK=1 git commit -m "... [no-archive]"`。
+6. 可手动运行 `npm run check:archive`（提交前校验）或 `npm run audit:archive`（最近 7 天本地巡检）。
 
 ## 常见问题
 

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useVerticalSwipe } from '@/composables/useVerticalSwipe'
 import VideoPlayer from '@/video/components/VideoPlayer.vue'
+import { useVideoSound } from '@/video/composables/useVideoSound'
 import { useVideoUrl } from '@/video/composables/useVideoUrl'
 
 /**
@@ -25,6 +26,7 @@ const videoPath = computed(() => props.media?.fileHandle || '')
 const posterPath = computed(() => props.media?.posterPath || '')
 const { url: videoUrl } = useVideoUrl(videoPath)
 const { url: posterUrl } = useVideoUrl(posterPath)
+const { muted, setMuted } = useVideoSound()
 
 const swipe = useVerticalSwipe({
   threshold: 12,
@@ -67,12 +69,13 @@ function onPointerCancel() {
       :active="active"
       autoplay
       loop
-      :initial-muted="true"
+      :muted="muted"
       :tap-delay="tapDelay"
       drag-seek
       tap-to-pause
       controlled
       :visible="chromeVisible"
+      @update:muted="setMuted"
       @tap="emit('tap', $event)"
       @double-tap="emit('double-tap', $event)"
       @ended="emit('ended')"
@@ -99,18 +102,19 @@ function onPointerCancel() {
   padding: 10px 12px 8px;
   border-radius: 14px;
   background: rgba(14, 14, 20, 0.6);
-  backdrop-filter: blur(14px) saturate(1.3);
-  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.35);
+  -webkit-backdrop-filter: blur(16px) saturate(1.35);
   border: 1px solid var(--glass-border);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
-.vswitch-next { animation: vstage-next 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
-.vswitch-prev { animation: vstage-prev 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.vswitch-next { animation: vstage-next 0.26s cubic-bezier(0.22, 1, 0.36, 1); }
+.vswitch-prev { animation: vstage-prev 0.26s cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes vstage-next {
-  from { opacity: 0.4; transform: translateY(18px); }
+  from { opacity: 0.35; transform: translateY(14px) scale(0.99); }
   to { opacity: 1; transform: none; }
 }
 @keyframes vstage-prev {
-  from { opacity: 0.4; transform: translateY(-18px); }
+  from { opacity: 0.35; transform: translateY(-14px) scale(0.99); }
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {

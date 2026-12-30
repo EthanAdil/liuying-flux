@@ -12,27 +12,27 @@ describe('视频转码压缩纯工具', () => {
     expect(chooseTranscodeProfile({ width: 1920, height: 1080, maxEdge: 480 })).toEqual({
       width: 480,
       height: 270,
-      videoBitsPerSecond: 1_200_000,
-      audioBitsPerSecond: 192_000,
+      videoBitsPerSecond: 2_000_000,
+      audioBitsPerSecond: 256_000,
     })
     expect(chooseTranscodeProfile({ width: 640, height: 480, maxEdge: 1080 })).toEqual({
       width: 640,
       height: 480,
-      videoBitsPerSecond: Math.round(640 * 480 * 4),
-      audioBitsPerSecond: 192_000,
+      videoBitsPerSecond: 2_000_000,
+      audioBitsPerSecond: 256_000,
     })
     const p = chooseTranscodeProfile({ width: 3840, height: 2160, maxEdge: 720 })
     expect(p.width).toBe(720)
     expect(p.height).toBeLessThanOrEqual(406)
     expect(p.height % 2).toBe(0)
-    expect(p.videoBitsPerSecond).toBeGreaterThanOrEqual(1_200_000)
-    expect(p.videoBitsPerSecond).toBeLessThanOrEqual(16_000_000)
+    expect(p.videoBitsPerSecond).toBeGreaterThanOrEqual(2_000_000)
+    expect(p.videoBitsPerSecond).toBeLessThanOrEqual(32_000_000)
     const original = chooseTranscodeProfile({ width: 3840, height: 2160, maxEdge: 4320 })
     expect(original).toEqual({
       width: 3840,
       height: 2160,
-      videoBitsPerSecond: 16_000_000,
-      audioBitsPerSecond: 192_000,
+      videoBitsPerSecond: 32_000_000,
+      audioBitsPerSecond: 256_000,
     })
   })
 
