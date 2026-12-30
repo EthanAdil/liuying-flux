@@ -13,8 +13,11 @@ import {
   DERIVED_VERSION,
   imageExtensionOfMime,
   imagePathsOfHash,
+  isHeicFile,
   normalizeImageMime,
 } from './image'
+
+export const HEIC_UNSUPPORTED_MESSAGE = '暂不支持 HEIC / HEIF，请转换为 JPG / PNG 后导入'
 
 /** 查找可复用的同哈希图片资源；确认原图与派生图都仍在 OPFS 才复用 */
 async function findReusableAsset(images) {
@@ -76,7 +79,13 @@ async function createAssets(ctx) {
   const blob = new Blob([file], { type: mime })
   onStage?.('derive', 0)
   // 以原图为唯一来源一次生成派生图，并记录真实像素尺寸（旧版误记了压缩后的尺寸）
-  const derived = await makeDerivatives(blob, DERIVATIVE_SPECS)
+  let derived
+  try {
+    derived = await makeDerivatives(blob, DERIVATIVE_SPECS)
+  } catch (err) {
+    if (isHeicFile(file)) throw new Error(HEIC_UNSUPPORTED_MESSAGE, { cause: err })
+    throw err
+  }
   if (shouldStop?.()) return { cancelled: true }
 
   const { base, small: smallPath, medium: mediumPath } = imagePathsOfHash(hash)

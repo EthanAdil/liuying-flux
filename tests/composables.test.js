@@ -106,6 +106,44 @@ describe('useFeedController 与事件构造', () => {
     expect(controller.total.value).toBe(2)
   })
 
+  it('回看上一项后再次前进仍回到原项，不跳过已生成队列', async () => {
+    const queue = [1, 2, 3, 4]
+    let issued = 1
+    const store = reactive({
+      images: queue.map((id) => ({ id, importedAt: 1 })),
+      feed: [1],
+      bag: null,
+      feedMode: 'personal',
+      nextImage: vi.fn(() => {
+        const id = queue[issued++]
+        if (id === undefined) return undefined
+        store.feed.push(id)
+        return id
+      }),
+      resetFeed: vi.fn(async () => undefined),
+      recordEvent: vi.fn(async () => undefined),
+      consumePendingFeed: vi.fn(() => null),
+    })
+    const videoStore = reactive({ records: [], videos: [] })
+    const controller = useFeedController({ store, videoStore })
+
+    controller.setActive(1)
+    await controller.advance()
+    expect(controller.activeId.value).toBe(2)
+    await controller.goBack()
+    expect(controller.activeId.value).toBe(1)
+    await controller.advance()
+    expect(controller.activeId.value).toBe(2)
+    expect(store.nextImage).toHaveBeenCalledTimes(1)
+    await controller.advance()
+    expect(controller.activeId.value).toBe(3)
+    await controller.goBack()
+    await controller.goBack()
+    await controller.advance()
+    expect(controller.activeId.value).toBe(2)
+    expect(store.feed).toEqual([1, 2, 3])
+  })
+
   it('pendingFeed 消费成功时返回 true 并设置当前项', () => {
     const store = reactive({
       images: [{ id: 1 }],

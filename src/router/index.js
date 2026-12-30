@@ -11,6 +11,7 @@ import UpdateView from '@/views/settings/UpdateView.vue'
 import AboutView from '@/views/settings/AboutView.vue'
 import GalleryView from '@/views/GalleryView.vue'
 import MenuView from '@/views/MenuView.vue'
+import ShareConfirmView from '@/views/ShareConfirmView.vue'
 
 // hash 路由：GitHub Pages 项目站点子路径刷新不会 404，无需服务端 rewrite。
 export const router = createRouter({
@@ -19,6 +20,8 @@ export const router = createRouter({
     { path: '/', name: 'feed', component: FeedView },
     { path: '/gallery', name: 'gallery', component: GalleryView },
     { path: '/menu', name: 'menu', component: MenuView },
+    // P3-01 系统分享接收预览确认页（不显示底部主导航）
+    { path: '/share', name: 'share', component: ShareConfirmView },
     { path: '/library', name: 'library', component: LibraryView },
     // 视频模块独立路由（懒加载）：不引入图片模块组件、状态或服务
     { path: '/videos', name: 'videos', component: () => import('@/video/views/VideoLibraryView.vue') },

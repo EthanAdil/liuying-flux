@@ -10,6 +10,7 @@ import { readVideoFile, writeVideoFileStream, pruneOrphanVideoFiles } from '@/vi
 import { videoAssetPaths } from '@/video/media/videoMedia'
 import { resolveBackupScope } from './backupScope'
 import { registerBackupFormat, resolveBackupFormat } from './backupFormats'
+import { buildV3Backup, hasV3Magic, unwrapV3Backup } from './backupV3'
 import { withWriteLock, WRITE_LOCKS } from './events/criticalSection'
 
 export const BACKUP_FORMAT = 'flux-backup'
@@ -141,7 +142,15 @@ async function collectData() {
  * 备份范围：includeFiles=false 仅元数据；默认仅包含图片文件；显式 includeVideos=true 时包含视频原文件与封面。
  * manifest 记录每个文件大小、CRC32 与偏移；视频文件条目带 root='videos' 以便恢复时写回视频 OPFS 目录。
  */
-export async function exportBackup({ includeFiles, includeVideos, scope, onProgress, shouldCancel } = {}) {
+export async function exportBackup({
+  includeFiles,
+  includeVideos,
+  scope,
+  passphrase = '',
+  compress = false,
+  onProgress,
+  shouldCancel,
+} = {}) {
   const resolved = resolveBackupScope(scope !== undefined ? scope : { includeFiles, includeVideos })
   const includeFilesResolved = resolved.includeFiles
   const data = await collectData()
@@ -213,11 +222,21 @@ export async function exportBackup({ includeFiles, includeVideos, scope, onProgr
   new DataView(header.buffer).setUint32(MAGIC_BYTES.length, manifestBytes.length, true)
 
   onProgress?.({ phase: 'package', current: entries.length, total: entries.length, name: '' })
-  const blob = new Blob([header, manifestBytes, ...entries.map((e) => e.blob)], {
+  const v2Blob = new Blob([header, manifestBytes, ...entries.map((e) => e.blob)], {
     type: 'application/octet-stream',
   })
+  if (passphrase || compress) {
+    const v3 = await buildV3Backup({
+      bodyBlob: v2Blob,
+      passphrase,
+      compress,
+      onProgress,
+      shouldCancel,
+    })
+    return { blob: v3.blob, manifest, skipped, format: 'fluxbackup-v3', header: v3.header }
+  }
   onProgress?.({ phase: 'done', current: entries.length, total: entries.length, name: '' })
-  return { blob, manifest, skipped }
+  return { blob: v2Blob, manifest, skipped }
 }
 
 export async function downloadBackup(options = {}) {
@@ -226,7 +245,7 @@ export async function downloadBackup(options = {}) {
       ? options.scope
       : { includeFiles: options.includeFiles, includeVideos: options.includeVideos },
   )
-  const { blob, manifest, skipped } = await exportBackup({ ...options, scope: resolved.key })
+  const { blob, manifest, skipped, format, header } = await exportBackup({ ...options, scope: resolved.key })
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')
   const filename = `${resolved.prefix}-${stamp}.fluxbackup`
   const url = URL.createObjectURL(blob)
@@ -238,7 +257,7 @@ export async function downloadBackup(options = {}) {
   a.remove()
   // 延迟回收，避免部分浏览器下载尚未开始就失效
   setTimeout(() => URL.revokeObjectURL(url), 1000)
-  return { filename, size: blob.size, counts: manifest.counts, skipped }
+  return { filename, size: blob.size, counts: manifest.counts, skipped, format, header }
 }
 
 function requireArray(source, key, label = '备份数据') {
@@ -420,7 +439,24 @@ export async function restoreBackup(file, options = {}) {
   return withWriteLock(WRITE_LOCKS.RESTORE_BACKUP, () => handler.restore(file, head, options))
 }
 
-// 注册内置备份格式：二进制容器优先，旧版 JSON 兜底（分发行为与原 restoreBackup 一致）
+// 注册内置备份格式：v3 加密/压缩容器 → v2 二进制容器 → 旧版 JSON 兜底
+registerBackupFormat({
+  id: 'fluxbackup-v3',
+  label: '流影加密/压缩备份',
+  detect: (_file, head) => hasV3Magic(head),
+  restore: async (file, head, options) => {
+    const { bodyBlob, header } = await unwrapV3Backup(file, head, options)
+    const innerHead = new Uint8Array(await bodyBlob.slice(0, HEADER_SIZE).arrayBuffer())
+    const result = await restoreBinary(bodyBlob, innerHead, options)
+    return {
+      ...result,
+      format: 'fluxbackup-v3',
+      schemaVersion: header.schemaVersion,
+      encrypted: header.encrypted,
+      compression: header.compression,
+    }
+  },
+})
 registerBackupFormat({
   id: 'fluxbackup-v2',
   label: '流影二进制备份',

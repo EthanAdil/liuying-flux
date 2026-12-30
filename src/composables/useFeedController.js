@@ -92,7 +92,10 @@ export function useFeedController({ store, videoStore, show, hooks = {} } = {}) 
       const zoomed = zoomSignal
       const dwellMs = Date.now() - enteredAt.value
       const stats = { ...videoStats.value }
-      let next = store.nextImage()
+      // 已生成的队列按 feed 游标前进：回看后再下滑回到原来那张，只有走到队尾才从袋中取新项
+      const idx = store.feed.indexOf(prevId ?? -1)
+      let next =
+        idx >= 0 && idx + 1 < store.feed.length ? store.feed[idx + 1] : store.nextImage()
       if (next === undefined) {
         show?.('已经刷完一轮，重新洗牌')
         await store.resetFeed()

@@ -24,6 +24,7 @@ export function summarizeImport(r) {
   if (r.duplicated) parts.push(`跳过重复 ${r.duplicated} 张`)
   if (r.failed) parts.push(`失败 ${r.failed} 张`)
   if (r.quotaWarning) parts.push('存储余量可能不足')
+  if (r.gifNotice) parts.push('动图仅保留首帧，以静态图展示与备份')
   return parts.join(' · ') || '没有可导入的图片'
 }
 

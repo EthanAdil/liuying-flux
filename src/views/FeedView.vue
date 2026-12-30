@@ -15,6 +15,9 @@ import HeartBurst from '@/components/HeartBurst.vue'
 import MediaStage from '@/components/MediaStage.vue'
 import { useCriticalTask } from '@/composables/useCriticalTask'
 import { prefetchVideoUrl } from '@/video/composables/useVideoUrl'
+import { readFile } from '@/services/storage'
+import { imageExtensionOfMime } from '@/services/media/image'
+import { captureVideoFrame, downloadImageBlob, fileStem } from '@/services/media/snapshot'
 
 const store = useAppStore()
 const videoStore = useVideoStore()
@@ -91,6 +94,28 @@ const activeTagObjects = computed(() =>
   store.tags.filter((t) => activeTags.value.includes(t.id)),
 )
 const feedModeLabel = computed(() => (store.feedMode === 'personal' ? '个性推荐' : '随机刷图'))
+
+/** 保存当前画面：图片保存当前原图，视频保存当前帧为 PNG；PWA 受限时给出可读兜底 */
+async function saveCurrentFrame() {
+  const m = activeMedia.value
+  if (!m) return
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  try {
+    if (m.mediaType === 'video') {
+      await captureVideoFrame(undefined, `${fileStem(m.originalName || 'flux-video')}-${stamp}.png`)
+      show('已保存当前画面')
+    } else if (m.fileHandle) {
+      const ext = imageExtensionOfMime(m.mime) || 'jpg'
+      const blob = await readFile(m.fileHandle)
+      downloadImageBlob(blob, `${fileStem(m.originalName || 'flux-image')}-${stamp}.${ext}`)
+      show('已保存当前画面')
+    } else {
+      show('当前图片暂无法直接保存，请长按图片保存')
+    }
+  } catch (e) {
+    show(e instanceof Error ? e.message : '保存当前画面失败，请长按图片保存')
+  }
+}
 
 // 预加载：仅按图片路径预热，视频只展示封面不预读大文件
 const imagesById = computed(() => new Map(store.images.map((img) => [img.id, img])))
@@ -340,6 +365,9 @@ watch(
         </button>
         <button class="rail-btn" title="编辑配文" aria-label="编辑配文" @click.stop="openSheet(true, 'caption')">
           <AppIcon name="sliders" :size="18" />
+        </button>
+        <button class="rail-btn" title="保存当前画面" aria-label="保存当前画面" @click.stop="saveCurrentFrame">
+          <AppIcon name="download" :size="18" />
         </button>
         <button class="rail-btn" title="下一项" aria-label="下一项" @click.stop="advance">
           <AppIcon name="chevronDown" :size="20" />

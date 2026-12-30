@@ -1010,7 +1010,7 @@ onBeforeUnmount(() => {
           <span class="import-icon"><AppIcon name="imagePlus" :size="26" /></span>
           <div class="import-text">
             <h3>{{ store.loading ? '导入中…' : '导入图片' }}</h3>
-            <p>点击选择 · 拖拽到这里 · 桌面端支持 Ctrl+V 粘贴（仅限 JPG / PNG / GIF / WebP 等图片）</p>
+            <p>点击选择 · 拖拽到这里 · 桌面端支持 Ctrl+V 粘贴（仅限 JPG / PNG / GIF / WebP 等图片）；系统分享不可用时也可在此导入</p>
           </div>
           <button class="btn" type="button" :disabled="store.loading" @click.stop="pickImages('photos')">
             选择图片

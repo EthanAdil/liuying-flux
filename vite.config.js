@@ -3,6 +3,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
+import { SHARE_TARGET_MANIFEST } from './src/services/shareTargetManifest.js'
 
 // GitHub Pages 项目站点部署在 https://<账号>.github.io/<仓库名>/
 // 通过 VITE_BASE 环境变量注入 base；本地开发默认 '/'
@@ -50,6 +51,7 @@ export default defineConfig({
         background_color: '#0b0b0d',
         display: 'standalone',
         start_url: base,
+        share_target: SHARE_TARGET_MANIFEST,
         icons: [
           { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' },
@@ -60,6 +62,8 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png}'],
         navigateFallback: undefined,
+        // 注入 P3-01 分享接收处理器：拦截 share-target 的 POST 并暂存至 IndexedDB
+        importScripts: ['share-target.js'],
       },
       devOptions: { enabled: false },
     }),

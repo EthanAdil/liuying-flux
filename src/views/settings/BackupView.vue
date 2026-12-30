@@ -27,6 +27,11 @@ const pendingRestoreFile = ref(null)
 const scope = ref(DEFAULT_BACKUP_SCOPE)
 const SCOPES = BACKUP_SCOPE_LIST
 const scopeDesc = computed(() => resolveBackupScope(scope.value).description)
+// P3-04：压缩默认开启；口令短语留空则不加密（无找回服务，界面显式告知）
+const compress = ref(true)
+const passphrase = ref('')
+const confirmPassphrase = ref('')
+const restorePassphrase = ref('')
 
 // 备份/恢复期间阻止自动刷新
 useCriticalTask('restoring', () => backupBusy.value)
@@ -37,11 +42,17 @@ function phaseText(p) {
   if (p.phase === 'restore') return `恢复文件 ${p.current}/${p.total}：${p.name}`
   if (p.phase === 'database') return '写入数据库…'
   if (p.phase === 'package') return '打包下载…'
+  if (p.phase === 'encrypt') return '加密备份…'
+  if (p.phase === 'decrypt') return '解密备份…'
   if (p.phase === 'done') return '已完成'
   return ''
 }
 
 async function doExport() {
+  if (passphrase.value && passphrase.value !== confirmPassphrase.value) {
+    show('两次输入的口令短语不一致')
+    return
+  }
   const resolved = resolveBackupScope(scope.value)
   const includeVideos = resolved.includeVideos
   backupBusy.value = true
@@ -55,6 +66,8 @@ async function doExport() {
   try {
     const res = await downloadBackup({
       scope: scope.value,
+      compress: compress.value,
+      passphrase: passphrase.value,
       shouldCancel: () => backupCancel.value,
       onProgress: (p) => {
         backupProgress.value = phaseText(p)
@@ -69,11 +82,14 @@ async function doExport() {
       : res.counts?.videos
         ? `，含 ${res.counts.videos} 个视频元数据（不含视频文件）`
         : ''
-    show(`已导出 ${mb} MB${videoNote}${skipped}`)
+    const protect = passphrase.value ? ' · 已加密' : ''
+    show(`已导出 ${mb} MB${videoNote}${skipped}${protect}`)
   } catch (e) {
     if (e?.code === 'BACKUP_CANCELLED') show('已取消导出')
     else show(e instanceof Error ? e.message : '导出失败')
   } finally {
+    passphrase.value = ''
+    confirmPassphrase.value = ''
     backupBusy.value = false
     exporting.value = false
     backupProgress.value = ''
@@ -111,6 +127,7 @@ async function confirmRestore() {
   backupProgress.value = '准备恢复…'
   try {
     const r = await restoreBackup(file, {
+      passphrase: restorePassphrase.value,
       onProgress: (p) => {
         backupProgress.value = phaseText(p)
       },
@@ -122,8 +139,11 @@ async function confirmRestore() {
     const videoTip = r.videos ? `、${r.videos} 个视频${r.videoFilesRestored ? `（含 ${r.videoFilesRestored} 个视频文件）` : ''}` : ''
     show(`已恢复 ${r.images} 张图片${videoTip}${tip}`)
   } catch (err) {
-    show(err instanceof Error ? err.message : '恢复失败')
+    if (err?.code === 'BACKUP_PASSPHRASE_REQUIRED') show('此备份已加密，请输入口令短语')
+    else if (err?.code === 'BACKUP_PASSPHRASE_INVALID') show('口令短语错误，无法解密此备份')
+    else show(err instanceof Error ? err.message : '恢复失败')
   } finally {
+    restorePassphrase.value = ''
     backupBusy.value = false
     backupProgress.value = ''
   }
@@ -164,9 +184,9 @@ onMounted(async () => {
         导出与恢复
       </div>
       <p class="muted small">
-        数据只存于当前浏览器，清理浏览器数据会丢失。导出为 <code>.fluxbackup</code> 二进制包（清单 + 原始文件，
-        不转 base64）；默认备份包含元数据与图片，<b>不包含视频原文件</b>，可按需选择包含视频的完整范围。
-        旧版 <code>.json</code> 备份仍可恢复。
+        数据只存于当前浏览器，清理浏览器数据会丢失。导出为带版本标记的 <code>.fluxbackup</code> 二进制包（清单 + 原始文件，
+        不转 base64），默认压缩并可选口令短语加密；默认备份包含元数据与图片，<b>不包含视频原文件</b>，可按需选择包含视频的完整范围。
+        现行无加密备份与旧版 <code>.json</code> 备份仍可恢复。
       </p>
       <div class="sheet-label" style="margin-top: 12px">导出范围</div>
       <div class="chips backup-scope" role="group" aria-label="导出范围">
@@ -187,6 +207,28 @@ onMounted(async () => {
         将包含 {{ videoStore.videos.length }} 个视频（约 {{ formatBytes(videoStore.totalBytes) }}），
         备份体积可能较大，导出期间请保持页面在前台并预留足够磁盘空间。
       </p>
+      <div class="sheet-label" style="margin-top: 14px">加密与压缩</div>
+      <label class="opt-line">
+        <input v-model="compress" type="checkbox" :disabled="backupBusy" />
+        <span>压缩备份以减小体积（默认开启）</span>
+      </label>
+      <div class="pass-grid">
+        <input
+          v-model="passphrase"
+          type="password"
+          autocomplete="new-password"
+          placeholder="口令短语（留空则不加密）"
+          :disabled="backupBusy"
+        />
+        <input
+          v-model="confirmPassphrase"
+          type="password"
+          autocomplete="new-password"
+          placeholder="再次输入口令短语"
+          :disabled="backupBusy"
+        />
+      </div>
+      <p class="warn-line">口令短语无法找回，忘记只能重新导出；请勿在公共设备留存口令。</p>
       <div class="row wrap" style="margin-top: 12px">
         <button class="btn" type="button" :disabled="backupBusy" @click="doExport">
           <AppIcon name="download" :size="16" />
@@ -208,8 +250,17 @@ onMounted(async () => {
       <p v-if="backupProgress" class="muted small" role="status" style="margin-top: 10px">
         {{ backupProgress }}
       </p>
+      <input
+        v-model="restorePassphrase"
+        class="restore-pass"
+        type="password"
+        autocomplete="current-password"
+        placeholder="恢复加密备份时需输入口令短语"
+        :disabled="backupBusy"
+        style="margin-top: 10px"
+      />
       <p class="muted small" style="margin-top: 10px">
-        恢复会先校验文件完整性，再清空当前图库并整体替换；若备份包含视频则同时替换视频库。仅元数据备份不含文件，需本机已有对应文件。
+        恢复会先校验文件完整性（加密备份需先解密），再清空当前图库并整体替换；若备份包含视频则同时替换视频库。仅元数据备份不含文件，需本机已有对应文件。
       </p>
     </div>
 
@@ -249,4 +300,33 @@ onMounted(async () => {
   line-height: 1.55;
 }
 .chip:disabled { opacity: 0.55; }
+.opt-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.opt-line input { accent-color: var(--accent); }
+.pass-grid {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.pass-grid input,
+.restore-pass {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.pass-grid input::placeholder,
+.restore-pass::placeholder { color: var(--text-3); }
 </style>

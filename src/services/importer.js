@@ -1,6 +1,6 @@
 import { mediaRepo } from '../repositories/mediaRepo'
 import { deleteFile, sha256File, storageUsage } from './storage'
-import { DERIVED_VERSION, isSupportedImage } from './media/image'
+import { DERIVED_VERSION, isGifFile, isSupportedImage } from './media/image'
 import { upgradeImageAssets } from './media/imageImport'
 import { mediaForFile } from './media/registry'
 import { runPipeline } from './media/pipeline'
@@ -181,6 +181,7 @@ export async function importFiles(files, hooks = {}) {
     bytesImported: 0,
     estimatedBytes: estimateImportBytes(list),
     quotaWarning: false,
+    gifNotice: list.some((f) => isGifFile(f)),
   }
   const { quota, usage } = await storageUsage()
   let remaining = quota > 0 ? quota - usage : Number.POSITIVE_INFINITY

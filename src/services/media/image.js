@@ -81,6 +81,18 @@ export function normalizeImageMime(file) {
   return IMAGE_MIME[type] || IMAGE_EXT[extOfName(file)] || 'image/jpeg'
 }
 
+/** 动图识别：导入时提示「仅保留首帧」，与静态派生图行为保持一致 */
+export function isGifFile(file) {
+  return normalizeType(file?.type) === 'image/gif' || extOfName(file) === 'gif'
+}
+
+/** HEIC / HEIF 识别：文件选择器允许该类扩展名，但当前浏览器通常无法解码 */
+export function isHeicFile(file) {
+  const type = normalizeType(file?.type)
+  const ext = extOfName(file)
+  return type === 'image/heic' || type === 'image/heif' || ext === 'heic' || ext === 'heif'
+}
+
 export function imageExtensionOfMime(mime) {
   return MIME_EXT[mime] || 'img'
 }

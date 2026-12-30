@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTapGesture } from '@/composables/useTapGesture'
 import { formatDuration } from '../media/videoMedia'
+import { registerActiveVideo } from '@/services/media/snapshot'
 import { createPlaybackStateMachine } from '../services/playbackState'
 import {
   LONG_PRESS_RATE,
@@ -640,7 +641,13 @@ onMounted(() => {
     setState('loading')
   }
 })
+let unregisterActiveVideo = null
+onMounted(() => {
+  unregisterActiveVideo = registerActiveVideo(videoEl.value)
+})
 onBeforeUnmount(() => {
+  unregisterActiveVideo?.()
+  unregisterActiveVideo = null
   document.removeEventListener('visibilitychange', onVisibilityChange)
   tap.cancel()
   clearTapPauseHint()

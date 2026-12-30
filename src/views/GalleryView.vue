@@ -4,12 +4,21 @@ import { useToast } from '@/composables/useToast'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { BASE_URL } from '@/config'
 import { GALLERY_STALE_DAYS, formatGalleryDate, getGalleryFreshness } from '@/services/galleryFreshness'
+import { imageExtensionOfMime } from '@/services/media/image'
+import { downloadImageBlob, fileStem } from '@/services/media/snapshot'
 import AppIcon from '@/components/AppIcon.vue'
 import ZoomableImage from '@/components/ZoomableImage.vue'
 
 const { show } = useToast()
 const data = ref({ photos: [], fetchedAt: '', source: '' })
 const freshness = computed(() => getGalleryFreshness(data.value.fetchedAt))
+const snapshotDateLabel = computed(() =>
+  data.value.fetchedAt ? `更新于 ${formatGalleryDate(data.value.fetchedAt)}` : '数据日期未知',
+)
+const snapshotTooltip = computed(
+  () =>
+    `内容为来自来源站的定期静态快照（${snapshotDateLabel.value}），非实时图库；元数据按日低频抓取，抓取失败时沿用上次数据。点击查看完整说明`,
+)
 const loading = ref(true)
 const refreshing = ref(false)
 const loadError = ref('')
@@ -298,6 +307,22 @@ function openOriginalViewer(p) {
   show('长按图片保存到相册；桌面端可右键「图片另存为」')
 }
 
+/** 保存当前画面：受 CORS 限制时回退到原图查看层，恢复系统长按保存能力 */
+async function saveCurrentFrame(p) {
+  if (!p?.imageUrl) return
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  try {
+    const res = await fetch(p.imageUrl, { referrerPolicy: 'no-referrer' })
+    if (!res.ok) throw new Error('来源图不可读')
+    const blob = await res.blob()
+    const ext = imageExtensionOfMime(blob.type) || 'png'
+    downloadImageBlob(blob, `${fileStem(p.caption || p.author || 'flux-discover')}-${stamp}.${ext}`)
+    show('已保存当前画面')
+  } catch {
+    openOriginalViewer(p)
+  }
+}
+
 // 单击显隐浮层；1x 下上下滑动切图（缩放后由图片舞台接管为平移）
 function onStageTap() {
   if (view.value !== 'full' || showFilter.value || lightbox.value || originalViewer.value) return
@@ -357,6 +382,19 @@ onBeforeUnmount(() => {
     @touchend="onPullEnd"
     @touchcancel="onPullEnd"
   >
+    <!-- 常驻快照说明：主浏览视图无需打开筛选即可看到，点击查看完整来源与频率说明 -->
+    <button
+      v-if="data.photos.length"
+      class="snapshot-note"
+      type="button"
+      :title="snapshotTooltip"
+      aria-label="发现页数据为静态快照，点击查看完整说明"
+      @click.stop="showFilter = true"
+    >
+      <AppIcon name="clock" :size="12" />
+      <span>静态快照 · {{ snapshotDateLabel }}</span>
+    </button>
+
     <!-- 下拉刷新提示：随手势滑入，松手后由 load() 接管状态 -->
     <div
       v-if="pullDistance > 0 || refreshing"
@@ -471,6 +509,9 @@ onBeforeUnmount(() => {
           <button class="icon-btn" title="查看原图并保存" aria-label="查看原图并保存" @click="openOriginalViewer(current)">
             <AppIcon name="download" :size="18" />
           </button>
+          <button class="icon-btn" title="保存当前画面" aria-label="保存当前画面" @click="saveCurrentFrame(current)">
+            <AppIcon name="image" :size="18" />
+          </button>
           <button class="icon-btn" title="查看来源" aria-label="查看来源" @click="openSource(current)">
             <AppIcon name="external" :size="18" />
           </button>
@@ -568,7 +609,7 @@ onBeforeUnmount(() => {
           <span v-if="freshness.stale" class="stale-inline">
             · 数据可能过时（{{ freshness.valid ? `已 ${freshness.ageDays} 天未更新` : '缺少有效日期' }}，超过 {{ GALLERY_STALE_DAYS }} 天阈值）
           </span>
-          <br />元数据按日低频抓取，抓取失败时沿用上次数据；图片为外站直链，显示依赖来源站可用性。
+          <br />内容为定期抓取的静态快照，非实时图库，不支持刷新出最新内容；元数据按日低频抓取，抓取失败时沿用上次数据；图片为外站直链，显示依赖来源站可用性。
         </p>
         <div class="search-box">
           <AppIcon name="search" :size="17" />
@@ -717,6 +758,28 @@ onBeforeUnmount(() => {
   animation: flux-pull-spin 0.8s linear infinite;
 }
 @keyframes flux-pull-spin { to { transform: rotate(360deg); } }
+
+/* 常驻快照说明：轻量胶囊，主浏览视图默认沉浸式下也可见 */
+.snapshot-note {
+  position: absolute;
+  top: calc(8px + var(--safe-top));
+  left: 10px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(12, 12, 16, 0.56);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: auto;
+  backdrop-filter: blur(8px);
+}
+.snapshot-note:active { background: rgba(12, 12, 16, 0.82); }
 
 /* ---------- 悬浮顶部工具条 ---------- */
 .toolbar {
