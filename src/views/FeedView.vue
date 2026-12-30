@@ -14,12 +14,10 @@ import LikeHeart from '@/components/LikeHeart.vue'
 import HeartBurst from '@/components/HeartBurst.vue'
 import MediaStage from '@/components/MediaStage.vue'
 import { useCriticalTask } from '@/composables/useCriticalTask'
-import { useSideMenu } from '@/composables/useSideMenu'
 
 const store = useAppStore()
 const videoStore = useVideoStore()
 const { show } = useToast()
-const { openMenu } = useSideMenu()
 
 // 媒体全屏展示，文字与操作以轻量浮层贴在边缘；单击切换显隐，双击喜欢
 const chromeVisible = ref(true)
@@ -240,17 +238,6 @@ watch(
 
 <template>
   <div class="feed">
-    <!-- 空图库 / 加载中也要保留二级菜单入口（有内容时使用顶部浮层内的菜单按钮） -->
-    <button
-      v-if="!activeMedia"
-      class="menu-btn empty-menu-btn"
-      type="button"
-      aria-label="打开菜单"
-      @click.stop="openMenu"
-    >
-      <AppIcon name="menu" :size="19" />
-    </button>
-
     <template v-if="activeMedia">
       <!-- 媒体舞台：按媒体类型解析图片/视频渲染器，图片保持原缩放舞台行为 -->
       <MediaStage
@@ -268,11 +255,8 @@ watch(
         @progress="onVideoProgress"
       />
 
-      <!-- 顶部：二级菜单、模式与进度，轻量浮层 -->
+      <!-- 顶部：模式与进度，轻量浮层 -->
       <div class="chrome-top" :class="{ hidden: !chromeVisible }">
-        <button class="menu-btn" type="button" aria-label="打开菜单" @click.stop="openMenu">
-          <AppIcon name="menu" :size="19" />
-        </button>
         <button class="mode" @click="toggleMode">
           <AppIcon name="sparkles" :size="14" />
           {{ feedModeLabel }}
@@ -385,7 +369,6 @@ watch(
   transition: opacity 0.18s ease, transform 0.18s ease;
 }
 .chrome-top.hidden { opacity: 0; transform: translateY(-6px); pointer-events: none; }
-.menu-btn,
 .mode {
   display: inline-flex;
   align-items: center;
@@ -399,25 +382,12 @@ watch(
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
   transition: background 0.15s ease, transform 0.14s ease;
 }
-.menu-btn {
-  flex: none;
-  width: 44px;
-  padding: 0;
-  border-radius: 50%;
-}
 .mode {
   padding: 0 14px;
   border-radius: 999px;
   font-size: 12.5px;
 }
-.menu-btn:active,
 .mode:active { background: var(--glass-strong); transform: scale(0.97); }
-.empty-menu-btn {
-  position: absolute;
-  top: calc(10px + var(--safe-top));
-  left: 12px;
-  z-index: 10;
-}
 .progress {
   padding: 0 4px;
   font-size: 12px;

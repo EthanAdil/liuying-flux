@@ -9,7 +9,7 @@ const props = defineProps({
   selected: { type: Boolean, default: false },
   playable: { type: Boolean, default: false },
 })
-const emit = defineEmits(['play'])
+const emit = defineEmits(['play', 'manage'])
 
 // 仅当瓦片进入视口附近时才读取 OPFS / 创建对象 URL，离屏后释放，避免千张图全量预取
 const tile = ref(null)
@@ -54,15 +54,26 @@ const label = computed(() => props.image.caption || props.image.originalName)
       <AppIcon v-if="selected" name="check" :size="13" :stroke="2.4" />
     </span>
 
-    <button
-      v-else-if="playable"
-      class="play-btn"
-      type="button"
-      aria-label="从这里刷图"
-      @click.stop="emit('play')"
-    >
-      <AppIcon name="play" :size="13" />
-    </button>
+    <div v-else-if="playable" class="tile-actions">
+      <button
+        class="tile-btn manage-btn"
+        type="button"
+        title="图片管理"
+        aria-label="图片管理"
+        @click.stop="emit('manage')"
+      >
+        <AppIcon name="sliders" :size="14" />
+      </button>
+      <button
+        class="tile-btn play-btn"
+        type="button"
+        title="全屏展示"
+        aria-label="从这里刷图"
+        @click.stop="emit('play')"
+      >
+        <AppIcon name="play" :size="13" />
+      </button>
+    </div>
   </div>
 </template>
 
@@ -130,11 +141,15 @@ const label = computed(() => props.image.caption || props.image.originalName)
   backdrop-filter: blur(4px);
 }
 .pick.on { background: var(--accent); border-color: var(--accent); }
-.play-btn {
+.tile-actions {
   position: absolute;
   right: 6px;
   bottom: 6px;
   z-index: 2;
+  display: flex;
+  gap: 6px;
+}
+.tile-btn {
   width: 30px;
   height: 30px;
   padding: 0;
@@ -148,7 +163,6 @@ const label = computed(() => props.image.caption || props.image.originalName)
   -webkit-backdrop-filter: blur(6px);
   transition: transform 0.14s ease, background 0.15s ease;
 }
-.play-btn::before { content: ''; position: absolute; inset: -7px; border-radius: 50%; }
-.play-btn:active { transform: scale(0.92); background: var(--accent); }
+.tile-btn:active { transform: scale(0.92); background: var(--accent); }
 .play-btn .app-icon { margin-left: 1px; }
 </style>

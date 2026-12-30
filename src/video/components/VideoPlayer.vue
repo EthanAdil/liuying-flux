@@ -23,7 +23,7 @@ const props = defineProps({
   active: { type: Boolean, default: true },
   autoplay: { type: Boolean, default: false },
   initialMuted: { type: Boolean, default: true },
-  loop: { type: Boolean, default: false },
+  loop: { type: Boolean, default: true },
   tapDelay: { type: Number, default: 260 },
   /** 外部控制控件显隐（混合刷图流使用），默认 false 时由内部单击切换 */
   controlled: { type: Boolean, default: false },

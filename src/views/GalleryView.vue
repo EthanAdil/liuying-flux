@@ -2,13 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useToast } from '@/composables/useToast'
 import { useDialogFocus } from '@/composables/useDialogFocus'
-import { useSideMenu } from '@/composables/useSideMenu'
 import { BASE_URL } from '@/config'
 import AppIcon from '@/components/AppIcon.vue'
 import ZoomableImage from '@/components/ZoomableImage.vue'
 
 const { show } = useToast()
-const { openMenu } = useSideMenu()
 const data = ref({ photos: [], fetchedAt: '', source: '' })
 const loading = ref(true)
 const refreshing = ref(false)
@@ -37,10 +35,12 @@ useDialogFocus(lightboxRef, {
 })
 
 const VIEW_KEY = 'flux.gallery.view'
-const view = ref(localStorage.getItem(VIEW_KEY) === 'full' ? 'full' : 'grid')
+// 默认沉浸式全屏展示；仅当用户显式切到瀑布流后记住网格偏好
+const view = ref(localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'full')
 function setView(v) {
   view.value = v
-  chromeVisible.value = true
+  // 进入全屏默认沉浸式隐藏浮层；单击画面才显隐
+  chromeVisible.value = v !== 'full'
   localStorage.setItem(VIEW_KEY, v)
   // 首次从瀑布流切到全屏时，游标仍为 -1，需推进到第一张
   if (v === 'full' && cursor.value < 0 && queue.value.length) advance()
@@ -52,8 +52,8 @@ const cursor = ref(-1)
 const current = computed(() => data.value.photos.find((p) => p.id === queue.value[cursor.value]) ?? null)
 const position = computed(() => cursor.value + 1)
 const total = computed(() => queue.value.length)
-// 全屏控件全部以浮层叠加在图片上，单击图片可隐藏/恢复浮层
-const chromeVisible = ref(true)
+// 全屏默认沉浸式隐藏浮层，上下滑动切图保持隐藏，仅单击画面显隐
+const chromeVisible = ref(false)
 // 切图方向：驱动 300ms 切换动画
 const navDir = ref('next')
 
@@ -79,15 +79,17 @@ function jumpTo(index) {
   cursor.value = index
 }
 
-// 切图后把当前缩略图滚动到预览条中央
-watch(cursor, async () => {
-  infoExpanded.value = false
-  chromeVisible.value = true
+// 把当前缩略图滚动到预览条中央（浮层隐藏时跳过，显隐切换后补正）
+async function centerThumb() {
   await nextTick()
   const strip = thumbStrip.value
   const el = strip?.querySelector('.thumb.on')
-  if (!strip || !el) return
+  if (!strip || !el || !strip.clientWidth) return
   strip.scrollTo({ left: el.offsetLeft - strip.clientWidth / 2 + el.clientWidth / 2, behavior: 'smooth' })
+}
+watch(cursor, () => {
+  infoExpanded.value = false
+  centerThumb()
 })
 
 // 配文/标签面板：默认单行，展开只增加面板自身高度
@@ -157,7 +159,6 @@ function advance() {
     return
   }
   navDir.value = 'next'
-  chromeVisible.value = true
   if (cursor.value >= queue.value.length - 1) {
     refill()
     return
@@ -172,7 +173,6 @@ function goBack() {
     return
   }
   navDir.value = 'prev'
-  chromeVisible.value = true
   cursor.value--
 }
 
@@ -281,6 +281,7 @@ function openSource(p) {
 function onStageTap() {
   if (view.value !== 'full' || showFilter.value || lightbox.value) return
   chromeVisible.value = !chromeVisible.value
+  if (chromeVisible.value) centerThumb()
 }
 
 async function onStageSwipe(dir) {
@@ -348,9 +349,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
     <!-- 顶部工具条：悬浮在图片/瀑布流之上，不占用独立布局高度 -->
     <div class="toolbar" :class="{ hidden: view === 'full' && !chromeVisible }">
-      <button class="icon-btn menu-btn" type="button" title="菜单" aria-label="打开菜单" @click="openMenu">
-        <AppIcon name="menu" :size="19" />
-      </button>
       <div class="tools">
         <span class="count">{{ filtered.length }} 张</span>
         <div class="seg">
@@ -647,7 +645,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   z-index: 10;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   padding: calc(8px + var(--safe-top)) 10px 8px;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.74) 0%, rgba(0, 0, 0, 0.36) 58%, rgba(0, 0, 0, 0) 100%);
@@ -690,8 +688,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   transition: background 0.15s ease, color 0.15s ease;
 }
 .seg button.on { background: var(--accent); color: #fff; }
-.filter-btn,
-.menu-btn {
+.filter-btn {
   width: 44px;
   height: 44px;
   border-radius: 50%;

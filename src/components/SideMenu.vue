@@ -21,7 +21,6 @@ const items = [
   { to: '/library', icon: 'grid', label: '图库', sub: '搜索 · 导入 · 管理' },
   { to: '/videos', icon: 'play', label: '视频', sub: '导入 · 播放 · 管理' },
   { to: '/tags', icon: 'tag', label: '标签', sub: '分组 · 合并 · 配色' },
-  { to: '/settings', icon: 'settings', label: '设置', sub: '推荐 · 数据 · 更新' },
 ]
 
 const panel = ref(null)
@@ -31,7 +30,6 @@ useDialogFocus(panel, {
 })
 
 function isActive(to) {
-  if (to === '/settings') return route.path === '/settings' || route.path.startsWith('/settings/')
   return route.path === to || route.path.startsWith(`${to}/`)
 }
 

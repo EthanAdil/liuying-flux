@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 import { useDialogFocus } from '@/composables/useDialogFocus'
-import { useSideMenu } from '@/composables/useSideMenu'
+import { usePageBack } from '@/composables/usePageBack'
 import AppIcon from '@/components/AppIcon.vue'
 import VideoImportSheet from '../components/VideoImportSheet.vue'
 import VideoIcon from '../components/VideoIcon.vue'
@@ -14,7 +14,7 @@ import { useVideoStore } from '../stores/video'
 const store = useVideoStore()
 const { show } = useToast()
 const router = useRouter()
-const { open: menuOpen, openMenu } = useSideMenu()
+const goBack = usePageBack('/')
 
 const filter = ref('all') // all | favorite | trash
 const showImport = ref(false)
@@ -114,13 +114,7 @@ onMounted(async () => {
   <div class="page video-library-page">
     <div class="page-head sub-head">
       <div class="head-left">
-        <button
-          class="back-btn"
-          type="button"
-          aria-label="打开二级菜单"
-          :aria-expanded="menuOpen"
-          @click="openMenu"
-        >
+        <button class="back-btn" type="button" aria-label="返回" @click="goBack">
           <AppIcon name="arrowLeft" :size="18" />
         </button>
         <div class="head-title">

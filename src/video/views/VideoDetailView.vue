@@ -29,7 +29,8 @@ const goBack = usePageBack('/videos')
 
 const HINT_KEY = 'flux.video.hint.v1'
 const ready = ref(false)
-const chromeVisible = ref(true)
+// 默认展示模式：进入即全屏播放，编辑/控件浮层隐藏，单击画面才显隐
+const chromeVisible = ref(false)
 const showHint = ref(false)
 const confirmTrash = ref(false)
 const confirmPurge = ref(false)
@@ -226,7 +227,7 @@ async function updateSource(url) {
 }
 
 function navigateTo(video) {
-  chromeVisible.value = true
+  chromeVisible.value = false
   confirmTrash.value = false
   confirmPurge.value = false
   sheetOpen.value = false
@@ -389,10 +390,12 @@ onBeforeUnmount(() => {
         :src="videoUrl"
         :poster="posterUrl"
         :active="!isOverlayOpen"
-        :loop="false"
+        loop
         autoplay
         :initial-muted="true"
         drag-seek
+        controlled
+        :visible="chromeVisible"
         @tap="onPlayerTap"
         @double-tap="onPlayerDoubleTap"
         @progress="onPlayerProgress"
@@ -463,7 +466,7 @@ onBeforeUnmount(() => {
       <Transition name="hint">
         <div v-if="showHint" class="vd-hint" @click="dismissHint">
           <AppIcon name="arrowUp" :size="16" />
-          上滑下一段 · 双击喜欢 · 长按倍速 · 左右拖动调进度
+          单击显隐控件 · 上滑下一段 · 双击喜欢 · 长按倍速 · 左右拖动调进度
         </div>
       </Transition>
 

@@ -4,23 +4,23 @@ import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useUpdateStore } from '@/stores/update'
 import { useToast } from '@/composables/useToast'
-import { useSideMenu } from '@/composables/useSideMenu'
 import AppIcon from '@/components/AppIcon.vue'
 import UpdateBanner from '@/components/UpdateBanner.vue'
-import SideMenu from '@/components/SideMenu.vue'
 
 const store = useAppStore()
 const updateStore = useUpdateStore()
 const route = useRoute()
 const { message, show } = useToast()
-const { open: menuOpen, closeMenu } = useSideMenu()
 
-// 一级入口只保留「刷图」与「发现」；图库 / 标签 / 设置收进侧边二级菜单
+// 一级入口「刷图 / 发现 / 菜单」：菜单页统一承载图库 / 视频 / 标签 / 设置
 const tabs = [
   { to: '/', icon: 'play', label: '刷图' },
   { to: '/gallery', icon: 'sparkles', label: '发现' },
+  { to: '/menu', icon: 'menu', label: '菜单' },
 ]
-const showTabbar = computed(() => route.path === '/' || route.path === '/gallery')
+const showTabbar = computed(
+  () => route.path === '/' || route.path === '/gallery' || route.path === '/menu',
+)
 
 watch(() => route.path, (path) => updateStore.setRoute(path), { immediate: true })
 
@@ -60,8 +60,6 @@ onBeforeUnmount(() => updateStore.dispose())
         <span>{{ t.label }}</span>
       </RouterLink>
     </nav>
-
-    <SideMenu :open="menuOpen" @close="closeMenu" />
 
     <UpdateBanner />
 

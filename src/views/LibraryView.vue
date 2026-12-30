@@ -7,7 +7,7 @@ import { useImageUrl } from '@/composables/useImageUrl'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useInfiniteSentinel, useProgressiveList } from '@/composables/useProgressiveList'
 import { useCriticalTask } from '@/composables/useCriticalTask'
-import { useSideMenu } from '@/composables/useSideMenu'
+import { usePageBack } from '@/composables/usePageBack'
 import { collectFromDirectory } from '@/services/importer'
 import { useLibraryImport } from '@/composables/useLibraryImport'
 import { useLibrarySelection } from '@/composables/useLibrarySelection'
@@ -25,7 +25,7 @@ const store = useAppStore()
 const videoStore = useVideoStore()
 const { show } = useToast()
 const router = useRouter()
-const { open: menuOpen, openMenu } = useSideMenu()
+const goBack = usePageBack('/')
 
 // 能力检测：移动端 webkitdirectory 不可用（Android Chrome 选目录会退化为单文件甚至崩溃，
 // iOS 无效），showDirectoryPicker 在移动端也抛 NotSupportedError。
@@ -67,24 +67,12 @@ function clearPickerTimer() {
   pickerTimer = 0
 }
 
-// 导入类型入口：视频 Tab 仅保留入口与切换占位，后续迭代在 video 分支接入视频选择/预览/导入逻辑
-const importType = ref('image') // image | video
-const IMPORT_TABS = [
-  { key: 'image', icon: 'imagePlus', label: '图片' },
-  { key: 'video', icon: 'play', label: '视频', badge: '待开发' },
-]
-
-function setImportType(type) {
-  if (importType.value === type) return
-  importType.value = type
-}
-
 /**
  * 仅允许图片进入上传流程：过滤掉非图片文件并给出提示，
  * 保证从任何入口（选择器 / 拖拽 / 粘贴 / 文件夹）都只导入受支持的图片格式。
+ * 视频导入统一由侧边菜单「视频」页承接。
  */
 function importImages(files) {
-  if (importType.value !== 'image') return
   const list = Array.from(files || [])
   if (!list.length) return
   const images = list.filter((file) => mediaForFile(file)?.type === 'image')
@@ -209,7 +197,6 @@ async function grantDirectory() {
 
 function onDrop(e) {
   dragging.value = false
-  if (importType.value !== 'image') return
   importImages(e.dataTransfer?.files)
 }
 
@@ -471,8 +458,13 @@ const emptyDesc = computed(() => {
   return '切换范围或导入更多图片后再来看看。'
 })
 
-function playFrom(index) {
+function playFrom(indexOrItem) {
   if (!results.value.length || scope.value === 'trash') return
+  const index =
+    typeof indexOrItem === 'object'
+      ? results.value.findIndex((i) => i.id === indexOrItem.id)
+      : indexOrItem
+  if (index < 0) return
   store.startFeedFrom(results.value.map((i) => i.id), index)
   router.push('/')
 }
@@ -501,7 +493,7 @@ const {
 function onTileClick(item) {
   if (isVideoFeedKey(item.id)) {
     if (selecting.value) return
-    // 视频在详情页提供配文/标签/喜欢/回收站/彻底删除管理
+    // 视频默认进入全屏展示详情，配文/标签/喜欢/回收站等管理操作在详情浮层内
     router.push({
       name: 'video-detail',
       params: { id: item.mediaId ?? videoIdFromFeedKey(item.id) },
@@ -513,7 +505,9 @@ function onTileClick(item) {
     toggleSelect(item.id)
     return
   }
-  openDetail(item)
+  // 回收站只允许详情恢复/彻底删除；正常图片默认进入全屏大图展示模式
+  if (scope.value === 'trash') openDetail(item)
+  else playFrom(item)
 }
 
 function goTags() {
@@ -715,13 +709,7 @@ onBeforeUnmount(() => {
   >
     <div class="page-head sub-head">
       <div class="head-left">
-        <button
-          class="back-btn"
-          type="button"
-          aria-label="打开二级菜单"
-          :aria-expanded="menuOpen"
-          @click="openMenu"
-        >
+        <button class="back-btn" type="button" aria-label="返回" @click="goBack">
           <AppIcon name="arrowLeft" :size="18" />
         </button>
         <div class="head-title">
@@ -847,7 +835,7 @@ onBeforeUnmount(() => {
     <template v-if="visibleResults.length">
       <div class="media-grid">
         <div
-          v-for="(item, idx) in visibleResults"
+          v-for="item in visibleResults"
           :key="item.id"
           class="media-cell"
           @click="onTileClick(item)"
@@ -859,7 +847,8 @@ onBeforeUnmount(() => {
             :selectable="selecting && scope !== 'trash'"
             :selected="selectedSet.has(item.id)"
             :playable="scope !== 'trash'"
-            @play="playFrom(idx)"
+            @play="playFrom(item)"
+            @manage="openDetail(item)"
           />
         </div>
       </div>
@@ -1022,63 +1011,34 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="import-tabs" role="tablist" aria-label="导入类型">
-          <button
-            v-for="tab in IMPORT_TABS"
-            :key="tab.key"
-            type="button"
-            role="tab"
-            class="import-tab"
-            :class="{ on: importType === tab.key }"
-            :aria-selected="importType === tab.key"
-            @click="setImportType(tab.key)"
-          >
-            <AppIcon :name="tab.icon" :size="15" />
-            {{ tab.label }}
-            <span v-if="tab.badge" class="tab-badge">{{ tab.badge }}</span>
+        <div
+          class="import-main"
+          role="button"
+          tabindex="0"
+          @click="pickImages('photos')"
+          @keydown.enter="pickImages('photos')"
+          @keydown.space.prevent="pickImages('photos')"
+        >
+          <span class="import-icon"><AppIcon name="imagePlus" :size="26" /></span>
+          <div class="import-text">
+            <h3>{{ store.loading ? '导入中…' : '导入图片' }}</h3>
+            <p>点击选择 · 拖拽到这里 · 桌面端支持 Ctrl+V 粘贴（仅限 JPG / PNG / GIF / WebP 等图片）</p>
+          </div>
+          <button class="btn" type="button" :disabled="store.loading" @click.stop="pickImages('photos')">
+            选择图片
           </button>
         </div>
 
-        <template v-if="importType === 'image'">
-          <div
-            class="import-main"
-            role="button"
-            tabindex="0"
-            @click="pickImages('photos')"
-            @keydown.enter="pickImages('photos')"
-            @keydown.space.prevent="pickImages('photos')"
-          >
-            <span class="import-icon"><AppIcon name="imagePlus" :size="26" /></span>
-            <div class="import-text">
-              <h3>{{ store.loading ? '导入中…' : '导入图片' }}</h3>
-              <p>点击选择 · 拖拽到这里 · 桌面端支持 Ctrl+V 粘贴（仅限 JPG / PNG / GIF / WebP 等图片）</p>
-            </div>
-            <button class="btn" type="button" :disabled="store.loading" @click.stop="pickImages('photos')">
-              选择图片
-            </button>
-          </div>
-
-          <div class="import-foot">
-            <button v-if="!isMobile" class="link-btn" type="button" :disabled="store.loading" @click="pickFolder">
-              <AppIcon name="folder" :size="15" />
-              选择文件夹
-            </button>
-            <button v-else class="link-btn" type="button" :disabled="store.loading" @click="pickImages('files')">
-              <AppIcon name="folder" :size="15" />
-              文件管理器选图
-            </button>
-            <span class="foot-note">图片只保存在本机浏览器，不会上传</span>
-          </div>
-        </template>
-
-        <!-- 视频导入占位：保留 Tab 入口与切换状态，后续迭代在此接入视频选择、预览与导入逻辑 -->
-        <div v-else class="import-placeholder" role="tabpanel" aria-label="视频导入">
-          <span class="import-icon placeholder-icon"><AppIcon name="play" :size="26" /></span>
-          <div class="import-text">
-            <h3>导入视频</h3>
-            <p>视频导入功能待开发，后续版本将支持视频选择、预览与导入</p>
-          </div>
-          <span class="pill-disabled">待开发</span>
+        <div class="import-foot">
+          <button v-if="!isMobile" class="link-btn" type="button" :disabled="store.loading" @click="pickFolder">
+            <AppIcon name="folder" :size="15" />
+            选择文件夹
+          </button>
+          <button v-else class="link-btn" type="button" :disabled="store.loading" @click="pickImages('files')">
+            <AppIcon name="folder" :size="15" />
+            文件管理器选图
+          </button>
+          <span class="foot-note">图片只保存在本机浏览器，不会上传</span>
         </div>
 
         <!-- 导入进度 -->
@@ -1311,7 +1271,7 @@ onBeforeUnmount(() => {
     <input ref="cameraInput" class="file-input" type="file" :accept="PHOTO_ACCEPT" capture="environment" @change="onPickedInput" />
 
     <!-- 拖拽导入遮罩 -->
-    <div v-if="dragging && importType === 'image'" class="drop-overlay" aria-hidden="true">
+    <div v-if="dragging" class="drop-overlay" aria-hidden="true">
       <AppIcon name="imagePlus" :size="32" />
       <b>松开导入图片</b>
       <span>仅支持 JPG / PNG / GIF / WebP 等图片格式</span>
@@ -1410,51 +1370,6 @@ onBeforeUnmount(() => {
 
 /* 导入面板 */
 .import-sheet { padding-bottom: calc(18px + var(--safe-bottom)); }
-.import-tabs {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px dashed var(--line);
-}
-.import-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 11px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-3);
-  font-size: 12.5px;
-}
-.import-tab.on {
-  background: var(--accent-soft);
-  border-color: rgba(255, 45, 85, 0.35);
-  color: var(--text);
-}
-.tab-badge {
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--surface-3);
-  color: var(--text-2);
-}
-.import-placeholder {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 6px;
-}
-.import-placeholder .placeholder-icon { color: var(--text-3); background: var(--surface-3); }
-.pill-disabled {
-  flex: none;
-  font-size: 11px;
-  padding: 5px 9px;
-  border-radius: 999px;
-  background: var(--surface-3);
-  color: var(--text-3);
-}
 .import-main {
   display: flex;
   align-items: center;

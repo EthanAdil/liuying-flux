@@ -66,6 +66,7 @@ function onPointerCancel() {
       :poster="posterUrl"
       :active="active"
       autoplay
+      loop
       :initial-muted="true"
       :tap-delay="tapDelay"
       drag-seek
