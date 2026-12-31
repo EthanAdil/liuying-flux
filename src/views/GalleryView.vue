@@ -382,9 +382,9 @@ onBeforeUnmount(() => {
     @touchend="onPullEnd"
     @touchcancel="onPullEnd"
   >
-    <!-- 常驻快照说明：主浏览视图无需打开筛选即可看到，点击查看完整来源与频率说明 -->
+    <!-- 快照说明：仅在浮层可见（或瀑布流）时显示，沉浸全屏下完全隐藏；点击查看完整说明 -->
     <button
-      v-if="data.photos.length"
+      v-if="data.photos.length && (view !== 'full' || chromeVisible)"
       class="snapshot-note"
       type="button"
       :title="snapshotTooltip"
@@ -759,7 +759,7 @@ onBeforeUnmount(() => {
 }
 @keyframes flux-pull-spin { to { transform: rotate(360deg); } }
 
-/* 常驻快照说明：轻量胶囊，主浏览视图默认沉浸式下也可见 */
+/* 快照说明：仅在浮层可见（或瀑布流）时显示胶囊，沉浸全屏下隐藏以保留纯净画面 */
 .snapshot-note {
   position: absolute;
   top: calc(8px + var(--safe-top));

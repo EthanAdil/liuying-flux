@@ -723,14 +723,14 @@ onBeforeUnmount(() => {
       <span v-if="autoplayBlocked" class="vp-big-tip">点击播放</span>
     </button>
 
-    <!-- 单击暂停提示：清晰可见的半透明播放圆钮，无全屏遮罩，短暂显形后自动淡出 -->
+    <!-- 单击暂停提示：抖音式居中半透明播放三角，无圆底/遮罩，短暂显形后自动淡出 -->
     <Transition name="vp-pause-hint">
       <div
         v-if="tapToPause && (tapPauseHint || autoplayBlocked)"
         class="vp-tap-pause"
         aria-hidden="true"
       >
-        <span class="vp-tap-pause-circle"><VideoIcon name="play" :size="30" /></span>
+        <VideoIcon name="play" :size="34" class="vp-tap-pause-icon" />
         <span v-if="autoplayBlocked" class="vp-tap-pause-tip">点击播放</span>
       </div>
     </Transition>
@@ -948,32 +948,22 @@ onBeforeUnmount(() => {
   color: #fff;
   pointer-events: none;
 }
-.vp-tap-pause-circle {
-  width: 60px;
-  height: 60px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: rgba(10, 10, 16, 0.44);
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 22px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(10px) saturate(1.25);
-  -webkit-backdrop-filter: blur(10px) saturate(1.25);
+/* 抖音式轻暂停提示：仅半透明白色播放三角 + 柔和投影，无圆底、描边与毛玻璃 */
+.vp-tap-pause-icon {
+  margin-left: 2px;
+  opacity: 0.82;
+  filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.45));
 }
-.vp-tap-pause .app-icon { margin-left: 2px; }
 .vp-tap-pause-tip {
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.42);
   font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.9);
+  color: rgba(255, 255, 255, 0.86);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
 }
 .vp-pause-hint-enter-active, .vp-pause-hint-leave-active {
-  transition: opacity 0.26s cubic-bezier(0.22, 1, 0.36, 1), transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.2s ease;
 }
 .vp-pause-hint-enter-from, .vp-pause-hint-leave-to {
   opacity: 0;
-  transform: translate(-50%, -50%) scale(0.94);
 }
 
 .vp-boost {
