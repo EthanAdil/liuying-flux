@@ -15,6 +15,10 @@ const freshness = computed(() => getGalleryFreshness(data.value.fetchedAt))
 const snapshotDateLabel = computed(() =>
   data.value.fetchedAt ? `更新于 ${formatGalleryDate(data.value.fetchedAt)}` : '数据日期未知',
 )
+const snapshotShortDate = computed(() => {
+  const d = new Date(data.value.fetchedAt)
+  return Number.isNaN(d.getTime()) ? '' : `${d.getMonth() + 1}/${d.getDate()}`
+})
 const snapshotTooltip = computed(
   () =>
     `内容为来自来源站的定期静态快照（${snapshotDateLabel.value}），非实时图库；元数据按日低频抓取，抓取失败时沿用上次数据。点击查看完整说明`,
@@ -382,19 +386,6 @@ onBeforeUnmount(() => {
     @touchend="onPullEnd"
     @touchcancel="onPullEnd"
   >
-    <!-- 快照说明：仅在浮层可见（或瀑布流）时显示，沉浸全屏下完全隐藏；点击查看完整说明 -->
-    <button
-      v-if="data.photos.length && (view !== 'full' || chromeVisible)"
-      class="snapshot-note"
-      type="button"
-      :title="snapshotTooltip"
-      aria-label="发现页数据为静态快照，点击查看完整说明"
-      @click.stop="showFilter = true"
-    >
-      <AppIcon name="clock" :size="12" />
-      <span>静态快照 · {{ snapshotDateLabel }}</span>
-    </button>
-
     <!-- 下拉刷新提示：随手势滑入，松手后由 load() 接管状态 -->
     <div
       v-if="pullDistance > 0 || refreshing"
@@ -417,6 +408,18 @@ onBeforeUnmount(() => {
 
     <!-- 顶部工具条：悬浮在图片/瀑布流之上，不占用独立布局高度 -->
     <div class="toolbar" :class="{ hidden: view === 'full' && !chromeVisible }">
+      <!-- 快照说明：仅在浮层可见（或瀑布流）时显示，嵌入工具条左端自动收缩，不遮挡右侧控件 -->
+      <button
+        v-if="data.photos.length && (view !== 'full' || chromeVisible)"
+        class="snapshot-note"
+        type="button"
+        :title="snapshotTooltip"
+        aria-label="发现页数据为静态快照，点击查看完整说明"
+        @click.stop="showFilter = true"
+      >
+        <AppIcon name="clock" :size="12" />
+        <span>快照 · {{ snapshotShortDate || '日期未知' }}</span>
+      </button>
       <div class="tools">
         <span class="count">{{ filtered.length }} 张</span>
         <button
@@ -759,28 +762,6 @@ onBeforeUnmount(() => {
 }
 @keyframes flux-pull-spin { to { transform: rotate(360deg); } }
 
-/* 快照说明：仅在浮层可见（或瀑布流）时显示胶囊，沉浸全屏下隐藏以保留纯净画面 */
-.snapshot-note {
-  position: absolute;
-  top: calc(8px + var(--safe-top));
-  left: 10px;
-  z-index: 15;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
-  background: rgba(12, 12, 16, 0.56);
-  color: rgba(255, 255, 255, 0.78);
-  font-size: 11px;
-  line-height: 1.2;
-  white-space: nowrap;
-  pointer-events: auto;
-  backdrop-filter: blur(8px);
-}
-.snapshot-note:active { background: rgba(12, 12, 16, 0.82); }
-
 /* ---------- 悬浮顶部工具条 ---------- */
 .toolbar {
   position: absolute;
@@ -790,7 +771,6 @@ onBeforeUnmount(() => {
   z-index: 10;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 8px;
   padding: calc(8px + var(--safe-top)) 10px 8px;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.74) 0%, rgba(0, 0, 0, 0.36) 58%, rgba(0, 0, 0, 0) 100%);
@@ -800,7 +780,30 @@ onBeforeUnmount(() => {
 .toolbar > * { pointer-events: auto; }
 .toolbar.hidden { opacity: 0; transform: translateY(-8px); }
 .toolbar.hidden > * { pointer-events: none; }
-.tools { display: flex; align-items: center; gap: 6px; }
+.tools { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+
+/* 快照说明：嵌入工具条左端，窄屏自动收缩/省略，不与右侧控件重叠 */
+.snapshot-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 42%;
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(12, 12, 16, 0.56);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  backdrop-filter: blur(8px);
+}
+.snapshot-note .app-icon { flex: none; }
+.snapshot-note span { overflow: hidden; text-overflow: ellipsis; }
+.snapshot-note:active { background: rgba(12, 12, 16, 0.82); }
 .count {
   font-size: 11.5px;
   color: rgba(255, 255, 255, 0.72);
